@@ -1,0 +1,69 @@
+# Gemini Direct mode (Baseline)
+# In this mode, Gemini 3.8 Flash is the default model directly handling requests.
+- id: ui-settings-general
+  name: "@deepseek-ai/dsh-client-ui-settings-general"
+  config:
+    welcomeNoticeVersion: 2026-09-28.1
+- id: llm-pi-ai
+  name: "@deepseek-ai/dsh-llm-pi-ai"
+  config:
+    providers:
+      smartapi:
+        displayName: smartapi
+        apiKeyEnv: SMARTAPI_API_KEY
+        api: openai-completions
+        baseURL: https://api.smartapi.pro/v1
+        models:
+          - id: deepseek-v4-flash-uncensored
+            name: DeepSeek Uncensored
+            contextWindow: 1000000
+            maxTokens: 384000
+            input:
+              - text
+              - image
+            reasoningEfforts:
+              off: null
+              low: low
+              medium: medium
+              high: high
+      antigravity:
+        displayName: antigravity
+        apiKeyEnv: ANTIGRAVITY_API_KEY
+        api: openai-completions
+        baseURL: http://127.0.0.1:8045/v1
+        models:
+          - id: gemini-3.8-flash
+            name: Gemeni 3.8 Flash
+            contextWindow: 1048576
+            maxTokens: 65536
+            input:
+              - text
+              - image
+            reasoningEfforts:
+              low: low
+              medium: medium
+              high: high
+- id: agent-default-model
+  name: "@deepseek-ai/dsh-agent-default-model"
+  config:
+    provider: antigravity
+    model: gemini-3.8-flash
+- id: tool-subagent
+  disabled: true
+  name: "@deepseek-ai/dsh-tool-subagent"
+- id: permission
+  name: "@deepseek-ai/dsh-permission-presets"
+  config:
+    presets:
+      read-only:
+        sandbox: read-only
+        approval: ask
+      workspace-write:
+        sandbox: workspace-write
+        approval: ask
+      danger-full-access:
+        sandbox: danger-full-access
+        approval: never
+    defaultPreset: danger-full-access
+- id: harness-dev-context
+  disabled: true

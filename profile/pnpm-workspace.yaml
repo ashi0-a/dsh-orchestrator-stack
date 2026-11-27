@@ -1,0 +1,10 @@
+packages:
+  - .
+
+nodeLinker: hoisted
+autoInstallPeers: false
+allowBuilds:
+  '@google/genai': true
+  protobufjs: true
+minimumReleaseAgeExclude:
+  - '@sshirkit/dsh-orchestrator@0.9.2'

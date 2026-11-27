@@ -1,0 +1,20 @@
+{
+  "name": "dsh-profile-web",
+  "private": true,
+  "dependencies": {
+    "@sshirkit/dsh-orchestrator": "0.9.2",
+    "@zoria-lind/dsh-token-optimizer": "^3.0.0"
+  },
+  "dsh": {
+    "profile": {
+      "bundles": [
+        "@deepseek-ai/dsh-base",
+        "@deepseek-ai/dsh-web-app",
+        "@deepseek-ai/dsh-experimental-forge-bundle",
+        "@deepseek-ai/dsh-experimental-plugin-market-bundle",
+        "@zoria-lind/dsh-token-optimizer",
+        "@sshirkit/dsh-orchestrator"
+      ]
+    }
+  }
+}

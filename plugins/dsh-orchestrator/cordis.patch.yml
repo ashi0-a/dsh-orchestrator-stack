@@ -1,0 +1,3 @@
+- insert:
+    - id: orchestrator
+      name: "@sshirkit/dsh-orchestrator"

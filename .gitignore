@@ -1,0 +1,12 @@
+node_modules/
+__pycache__/
+*.pyc
+*.log
+*.pid
+.env
+.credentials.yaml
+*.bak
+sessions/
+cache/
+storages/
+pnpm-lock.yaml
