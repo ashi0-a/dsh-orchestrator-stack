@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
-# dsh-mode: Switcher and management tool for DeepSeek Harness Web UI & Proxies
+# dsh-mode: Switcher and management tool for DeepSeek Harness Web UI & Providers
 # Modes:
-#   orchestrator - DeepSeek Uncensored (Orchestrator) + Gemini 3.8 Flash (Worker subagent)
-#   gemini       - Direct Gemini 3.8 Flash (Default)
+#   orchestrator - DeepSeek Uncensored (Orchestrator) + Gemini Worker subagent
+#   gemini       - Direct Gemini Model (Default, orchestrator dispatch disabled)
 
 PROFILE_DIR="/home/ashi/.dsh/profiles/web"
 PATCH_ACTIVE="${PROFILE_DIR}/cordis.patch.yml"
@@ -14,11 +14,11 @@ LOG_FILE="/home/ashi/.dsh/dsh-web.log"
 PID_FILE="/home/ashi/.dsh/dsh-web.pid"
 DSH_PORT=3080
 PROXY_PORT=8045
-DSH_BIN="/home/ashi/.local/bin/dsh"
+DSH_BIN="/usr/bin/dsh"
 PROXY_BIN="/home/ashi/.gemini/antigravity/bin/antigravity-tools"
 
 if [ ! -x "$DSH_BIN" ]; then
-  DSH_BIN="/usr/bin/dsh"
+  DSH_BIN="/home/ashi/.local/bin/dsh"
 fi
 
 # Colors for terminal output
@@ -30,20 +30,48 @@ CYAN='\033[0;36m'
 BOLD='\033[1m'
 NC='\033[0m'
 
+get_patch_field() {
+  local block_id="$1"
+  local field="$2"
+  awk -v id="$block_id" -v fld="$field" '
+    $0 ~ "^-[[:space:]]+id:[[:space:]]*" id "([[:space:]]|$)" { in_block = 1; next }
+    in_block && $0 ~ "^-[[:space:]]" { exit }
+    in_block && $0 ~ "^[[:space:]]+" fld ":" {
+      val = $2
+      gsub(/["\x27]/, "", val)
+      print val
+      exit
+    }
+  ' "$PATCH_ACTIVE" 2>/dev/null || true
+}
+
 get_current_mode() {
   if [ ! -f "$PATCH_ACTIVE" ]; then
     echo "unknown"
     return
   fi
-  local default_model
-  default_model=$(grep -A 5 "id: agent-default-model" "$PATCH_ACTIVE" | grep "model:" | head -n1 | awk '{print $2}' || true)
-  if [ "$default_model" = "deepseek-v4.1-flash-free" ] || [ "$default_model" = "deepseek-v4.1-flash-uncensored" ] || [ "$default_model" = "deepseek-v4-flash-uncensored" ] || [ "$default_model" = "deepseek-v4-flash" ]; then
-    echo "orchestrator"
-  elif [ "$default_model" = "gemini-3.8-flash" ]; then
-    echo "gemini"
-  else
-    echo "custom"
-  fi
+  local default_model orch_enabled
+  default_model=$(get_patch_field "agent-default-model" "model")
+  orch_enabled=$(get_patch_field "orchestrator" "enabled")
+  case "$default_model" in
+    deepseek-v4.1-flash-free|deepseek-v4.1-flash-uncensored|deepseek-v4-flash-uncensored|deepseek-v4-flash|deepseek-v4-pro)
+      if [ "$orch_enabled" = "false" ]; then
+        echo "custom"
+      else
+        echo "orchestrator"
+      fi
+      ;;
+    gemini-4-hydrogen|gemini-4-neon|gemini-4-argon|gemini-4-carbon|gemini-3.8-flash)
+      echo "gemini"
+      ;;
+    *)
+      echo "custom"
+      ;;
+  esac
+}
+
+patch_uses_local_proxy() {
+  [ -f "$PATCH_ACTIVE" ] && grep -qE "127\.0\.0\.1:${PROXY_PORT}|provider:\s*antigravity" "$PATCH_ACTIVE"
 }
 
 is_proxy_running() {
@@ -57,14 +85,21 @@ is_proxy_running() {
 }
 
 ensure_proxy_running() {
+  if ! patch_uses_local_proxy; then
+    return 0
+  fi
   if is_proxy_running; then
     return 0
   fi
+  if [ ! -x "$PROXY_BIN" ] && ! systemctl --user list-unit-files antigravity-tools.service >/dev/null 2>&1; then
+    echo -e "${YELLOW}!${NC} Optional proxy (${PROXY_PORT}) is not installed; continuing."
+    return 0
+  fi
 
-  echo -e "${CYAN}==>${NC} Starting Antigravity Tools proxy daemon on port ${PROXY_PORT}..."
+  echo -e "${CYAN}==>${NC} Starting optional Antigravity Tools proxy on port ${PROXY_PORT}..."
   if systemctl --user is-enabled antigravity-tools.service >/dev/null 2>&1; then
     systemctl --user start antigravity-tools.service || true
-  else
+  elif [ -x "$PROXY_BIN" ]; then
     setsid "$PROXY_BIN" --headless >/dev/null 2>&1 &
   fi
 
@@ -75,7 +110,7 @@ ensure_proxy_running() {
     fi
     sleep 0.25
   done
-  echo -e "${YELLOW}!${NC} Proxy started, waiting for ready state..."
+  echo -e "${YELLOW}!${NC} Optional proxy did not bind port ${PROXY_PORT}; continuing."
 }
 
 get_dsh_pid() {
@@ -92,12 +127,7 @@ get_dsh_pid() {
     echo "$pid"
     return
   fi
-  pid=$(pgrep -f "node .*dsh/lib/bin.js web" 2>/dev/null | head -n1 || true)
-  if [ -n "$pid" ]; then
-    echo "$pid"
-    return
-  fi
-  pid=$(pgrep -f "node .*dsh web" 2>/dev/null | head -n1 || true)
+  pid=$(pgrep -f "node .*dsh.* web" 2>/dev/null | head -n1 || true)
   echo "$pid"
 }
 
@@ -112,11 +142,9 @@ is_dsh_running() {
 
 get_token_url() {
   local token_url=""
-  if [ -f "$LOG_FILE" ]; then
+  token_url=$(journalctl --user -u dsh-web.service -n 80 --no-pager 2>/dev/null | grep -o "http://127.0.0.1:${DSH_PORT}/?token=[^ ]*" | tail -n1 || true)
+  if [ -z "$token_url" ] && [ -f "$LOG_FILE" ]; then
     token_url=$(grep -o "http://127.0.0.1:${DSH_PORT}/?token=[^ ]*" "$LOG_FILE" 2>/dev/null | tail -n1 || true)
-  fi
-  if [ -z "$token_url" ]; then
-    token_url=$(journalctl --user -u dsh-web.service -n 50 --no-pager 2>/dev/null | grep -o "http://127.0.0.1:${DSH_PORT}/?token=[^ ]*" | tail -n1 || true)
   fi
   if [ -z "$token_url" ]; then
     token_url="http://127.0.0.1:${DSH_PORT}/"
@@ -135,10 +163,8 @@ start_dsh_web() {
   fi
 
   echo -e "${CYAN}==>${NC} Starting ${BOLD}dsh web${NC} on port ${DSH_PORT} using ${DSH_BIN}..."
-  if systemctl --user is-active dsh-web.service >/dev/null 2>&1; then
+  if systemctl --user list-unit-files dsh-web.service >/dev/null 2>&1; then
     systemctl --user restart dsh-web.service
-  elif systemctl --user is-enabled dsh-web.service >/dev/null 2>&1; then
-    systemctl --user start dsh-web.service
   else
     setsid "$DSH_BIN" web --no-open >> "$LOG_FILE" 2>&1 &
     local new_pid=$!
@@ -157,7 +183,7 @@ start_dsh_web() {
   if [ "$ready" -eq 1 ]; then
     echo -e "${GREEN}✓${NC} dsh web is active on ${BOLD}$(get_token_url)${NC}"
   else
-    echo -e "${RED}✗${NC} Failed to detect port ${DSH_PORT} listening within 10 seconds. Check logs: ${LOG_FILE}"
+    echo -e "${RED}✗${NC} Failed to detect port ${DSH_PORT} listening within 10 seconds. Check journalctl --user -u dsh-web.service or ${LOG_FILE}"
     return 1
   fi
 }
@@ -199,27 +225,28 @@ cmd_open() {
 }
 
 cmd_status() {
-  local mode
+  local mode pid cur_provider cur_model worker_provider worker_model worker_effort dsh_ver
   mode=$(get_current_mode)
-  local pid
   pid=$(get_dsh_pid)
-  local cur_provider
-  cur_provider=$(grep -A 5 "id: agent-default-model" "$PATCH_ACTIVE" 2>/dev/null | grep "provider:" | head -n1 | awk '{print $2}' || true)
-  local cur_model
-  cur_model=$(grep -A 5 "id: agent-default-model" "$PATCH_ACTIVE" 2>/dev/null | grep "model:" | head -n1 | awk '{print $2}' || true)
+  cur_provider=$(get_patch_field "agent-default-model" "provider")
+  cur_model=$(get_patch_field "agent-default-model" "model")
+  worker_provider=$(get_patch_field "orchestrator" "workerProvider")
+  worker_model=$(get_patch_field "orchestrator" "workerModel")
+  worker_effort=$(get_patch_field "orchestrator" "workerReasoningEffort")
+  dsh_ver=$("$DSH_BIN" --version 2>/dev/null || echo "unknown")
 
   echo -e "${BOLD}=== DeepSeek Harness (DSH) Status ===${NC}"
+  echo -e "  DSH Binary:      ${CYAN}${DSH_BIN}${NC} (${dsh_ver})"
   if [ "$mode" = "orchestrator" ]; then
-    echo -e "  Active Mode:     ${GREEN}${BOLD}ORCHESTRATOR${NC} (DeepSeek + Gemini 3.8 Flash Subagent)"
-    echo -e "  Default Model:   ${CYAN}${cur_provider:-octava} / ${cur_model:-deepseek-v4-flash}${NC}"
-    echo -e "  Alternative:     ${CYAN}octava / deepseek-v4-flash-uncensored${NC}"
-    echo -e "  Worker Subagent: ${CYAN}antigravity / gemini-3.8-flash${NC} (isolated context)"
+    echo -e "  Active Mode:     ${GREEN}${BOLD}ORCHESTRATOR${NC} (${cur_provider:-octava}/${cur_model:-deepseek-v4-flash-uncensored} -> ${worker_provider:-sub2api}/${worker_model:-gemini-4-hydrogen})"
+    echo -e "  Default Model:   ${CYAN}${cur_provider:-octava} / ${cur_model:-deepseek-v4-flash-uncensored}${NC}"
+    echo -e "  Worker Subagent: ${CYAN}${worker_provider:-sub2api} / ${worker_model:-gemini-4-hydrogen}${NC}${worker_effort:+ (effort: ${worker_effort})}"
   elif [ "$mode" = "gemini" ]; then
-    echo -e "  Active Mode:     ${BLUE}${BOLD}GEMINI DIRECT${NC} (Standard Gemini 3.8 Flash)"
-    echo -e "  Default Model:   ${CYAN}antigravity / gemini-3.8-flash${NC}"
+    echo -e "  Active Mode:     ${BLUE}${BOLD}GEMINI DIRECT${NC} (${cur_provider:-sub2api} / ${cur_model:-gemini-4-hydrogen})"
+    echo -e "  Default Model:   ${CYAN}${cur_provider:-sub2api} / ${cur_model:-gemini-4-hydrogen}${NC}"
     echo -e "  Worker Subagent: ${YELLOW}disabled${NC}"
   else
-    echo -e "  Active Mode:     ${YELLOW}${BOLD}CUSTOM${NC} (${mode})"
+    echo -e "  Active Mode:     ${YELLOW}${BOLD}CUSTOM${NC} (${mode}: ${cur_provider:-?}/${cur_model:-?})"
   fi
 
   echo ""
@@ -232,26 +259,23 @@ cmd_status() {
   fi
 
   if is_proxy_running; then
-    echo -e "  Antigravity:     ${GREEN}HEALTHY${NC} (127.0.0.1:${PROXY_PORT})"
+    echo -e "  Proxy (8045):    ${GREEN}HEALTHY${NC} (127.0.0.1:${PROXY_PORT})"
   else
-    echo -e "  Antigravity:     ${RED}STOPPED / UNREACHABLE${NC} (127.0.0.1:${PROXY_PORT})"
+    echo -e "  Proxy (8045):    ${YELLOW}NOT RUNNING${NC} (optional unless using local antigravity)"
   fi
 
   if curl -s -m 1 "http://127.0.0.1:8046/v1/models" >/dev/null 2>&1; then
-    echo -e "  OpenCode Bridge: ${GREEN}HEALTHY${NC} (127.0.0.1:8046 - Free Models)"
+    echo -e "  OpenCode Bridge: ${GREEN}HEALTHY${NC} (127.0.0.1:8046)"
   else
-    echo -e "  OpenCode Bridge: ${RED}STOPPED / UNREACHABLE${NC} (127.0.0.1:8046)"
+    echo -e "  OpenCode Bridge: ${YELLOW}NOT RUNNING${NC} (optional 127.0.0.1:8046)"
   fi
 
   echo ""
   echo -e "${BOLD}--- Autostart Status (systemd --user) ---${NC}"
-  local at_auto dsh_auto
-  at_auto=$(systemctl --user is-enabled antigravity-tools.service 2>/dev/null || true)
-  [ -z "$at_auto" ] && at_auto="disabled"
+  local dsh_auto
   dsh_auto=$(systemctl --user is-enabled dsh-web.service 2>/dev/null || true)
   [ -z "$dsh_auto" ] && dsh_auto="disabled"
-  echo -e "  antigravity-tools: ${CYAN}${at_auto}${NC}"
-  echo -e "  dsh-web:           ${CYAN}${dsh_auto}${NC}"
+  echo -e "  dsh-web:         ${CYAN}${dsh_auto}${NC}"
 }
 
 cmd_switch() {
@@ -310,15 +334,15 @@ cmd_autostart() {
   local action="${1:-status}"
   case "$action" in
     enable)
-      echo -e "${CYAN}==>${NC} Enabling systemd user services for auto-start on boot..."
+      echo -e "${CYAN}==>${NC} Enabling dsh-web systemd user service for auto-start on boot..."
       systemctl --user daemon-reload
-      systemctl --user enable antigravity-tools.service dsh-web.service
-      systemctl --user start antigravity-tools.service dsh-web.service
-      echo -e "${GREEN}✓${NC} Both services are enabled and started!"
+      systemctl --user enable dsh-web.service
+      systemctl --user restart dsh-web.service
+      echo -e "${GREEN}✓${NC} dsh-web.service enabled and started!"
       ;;
     disable)
-      echo -e "${CYAN}==>${NC} Disabling systemd user services..."
-      systemctl --user disable antigravity-tools.service dsh-web.service || true
+      echo -e "${CYAN}==>${NC} Disabling dsh-web systemd user service..."
+      systemctl --user disable dsh-web.service || true
       echo -e "${GREEN}✓${NC} Autostart disabled."
       ;;
     status)
@@ -332,12 +356,12 @@ usage() {
   echo ""
   echo "Commands:"
   echo "  status            Display current mode, service health, and autostart"
-  echo "  start             Ensure proxy and DSH Web UI are running"
+  echo "  start             Ensure DSH Web UI (and required proxy) are running"
   echo "  stop              Stop DSH Web UI"
   echo "  restart           Restart DSH Web UI service"
   echo "  open, url         Open Web UI link in browser (with token)"
-  echo "  on, orchestrator  Enable DeepSeek Uncensored orchestrator + Gemini subagent"
-  echo "  off, gemini       Disable orchestrator, revert to direct Gemini 3.8 Flash"
+  echo "  on, orchestrator  Enable DeepSeek Uncensored orchestrator + Gemini worker"
+  echo "  off, gemini       Disable orchestrator, revert to direct Gemini mode"
   echo "  toggle            Flip between Orchestrator and Gemini modes"
   echo "  autostart on      Enable automatic background start on system boot"
   echo "  autostart off     Disable automatic background start on boot"

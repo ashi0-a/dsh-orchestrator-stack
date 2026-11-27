@@ -18,6 +18,7 @@ import {
   summarize,
 } from './supervise.js'
 import { SWITCH_SOURCE_KIND, createSwitchNotices } from './switch-notice.js'
+import { installThinkingOutboundGuard, wrapThinkingDemuxStream } from './thinking-guard.js'
 import { installToolSurface } from './tool-surface.js'
 import { isDispatchEnabled } from './worker.js'
 import { createWriteLeases } from './write-lease.js'
@@ -119,11 +120,23 @@ export const Config = z.object({
   /** How long a child may run before its parent is woken with one summary notice, in seconds. */
   superviseIntervalSeconds: z.number().min(10).max(86400).step(1).default(600).volatile(),
   /** Notices allowed per child; 0 turns supervision off unless superviseUnlimited is on. */
-  superviseMaxNoticesPerChild: z.number().min(0).max(20).default(3).volatile(),
+  superviseMaxNoticesPerChild: z.number().min(0).max(20).default(8).volatile(),
   /** Ignore the notice cap and keep supervising until the child stops, delivers, or ends. */
   superviseUnlimited: z.boolean().default(false).volatile(),
   /** Also notify when a child produced no new events; off saves a model turn. */
   superviseNotifyOnNoProgress: z.boolean().default(false).volatile(),
+  /** Idle threshold (seconds) before an early stall wakeup triggers (0 disables early stall check). */
+  superviseStallThresholdSeconds: z.number().min(0).max(86400).step(1).default(240).volatile(),
+  /** Minimum cooldown (seconds) between repeated early anomaly wakeups per child. */
+  superviseAnomalyCooldownSeconds: z.number().min(30).max(3600).step(1).default(120).volatile(),
+  /** Maximum concurrent writer workers allowed per parent wave (leaves headroom in host pool of 8). */
+  maxConcurrentWriters: z.number().min(1).max(8).step(1).default(4).volatile(),
+  /** Maximum total active workers (writers + read-only scouts) per parent wave. */
+  maxConcurrentWorkers: z.number().min(1).max(8).step(1).default(6).volatile(),
+  /** Strip replayed `reasoning`/`thinking` parts and `<thinking>` tags on outbound Gemini requests. */
+  stripGeminiReasoningReplay: z.boolean().default(true).volatile(),
+  /** Demultiplex `<thinking>` tags accidentally emitted inside inbound `text` chunks into `reasoning` blocks. */
+  demuxThinkingTags: z.boolean().default(true).volatile(),
   /** Restore only todo/write UI events; never add model history or spend model tokens. */
   restoreTodoOnSupervision: z.boolean().default(true).volatile(),
 })
@@ -745,13 +758,19 @@ export function createSupervision({ ctx, config, logger = ctx?.logger, loadLlm =
       return configValue(config, 'superviseIntervalSeconds', 600)
     },
     get maxNoticesPerChild() {
-      return configValue(config, 'superviseMaxNoticesPerChild', 3)
+      return configValue(config, 'superviseMaxNoticesPerChild', 8)
     },
     get unlimited() {
       return configValue(config, 'superviseUnlimited', false) === true
     },
     get notifyOnNoProgress() {
       return configValue(config, 'superviseNotifyOnNoProgress', false) === true
+    },
+    get stallThresholdSeconds() {
+      return configValue(config, 'superviseStallThresholdSeconds', 240)
+    },
+    get anomalyCooldownSeconds() {
+      return configValue(config, 'superviseAnomalyCooldownSeconds', 120)
     },
   }
 
@@ -938,6 +957,45 @@ export function apply(ctx, config) {
   // dispatches of either tool see each other. The lifecycle hooks below release by child
   // id, and a plugin reload drops the whole table.
   const writeLeases = createWriteLeases()
+  const activeWorkers = new Map()
+  const concurrency = {
+    reserve({ slotId, parentId, readOnly }) {
+      const maxWriters = Math.max(1, Number(configValue(config, 'maxConcurrentWriters', 4)) || 4)
+      const maxWorkers = Math.max(maxWriters, Number(configValue(config, 'maxConcurrentWorkers', 6)) || 6)
+      let parentWorkers = 0
+      let parentWriters = 0
+      for (const entry of activeWorkers.values()) {
+        if (parentId !== '' && entry.parentId !== parentId) continue
+        parentWorkers += 1
+        if (!entry.readOnly) parentWriters += 1
+      }
+      if (!readOnly && parentWriters >= maxWriters) {
+        return {
+          ok: false,
+          message: `ERR_WAVE_POLICY: Active writers ${parentWriters}/${maxWriters}. Wait for current Wave writers to settle before starting new writers.`,
+        }
+      }
+      if (parentWorkers >= maxWorkers) {
+        return {
+          ok: false,
+          message: `ERR_WAVE_POLICY: Active workers ${parentWorkers}/${maxWorkers} (pool headroom reserved for retries). Wait for active workers to finish.`,
+        }
+      }
+      activeWorkers.set(slotId, { parentId, readOnly: readOnly === true })
+      return { ok: true }
+    },
+    rebind(slotId, childId) {
+      const entry = activeWorkers.get(slotId)
+      if (entry === undefined) return
+      activeWorkers.delete(slotId)
+      if (typeof childId === 'string' && childId !== '') {
+        activeWorkers.set(childId, entry)
+      }
+    },
+    release(id) {
+      activeWorkers.delete(id)
+    },
+  }
 
   const releaseWriteLease = (childId) => {
     try {
@@ -953,6 +1011,7 @@ export function apply(ctx, config) {
 
   ctx.effect(
     () => () => {
+      activeWorkers.clear()
       const cleared = writeLeases.clear()
       if (cleared > 0) {
         try {
@@ -982,6 +1041,7 @@ export function apply(ctx, config) {
     onStarted: hooks.onStarted,
     allowedTools,
     leases: writeLeases,
+    concurrency,
   })
   // Both tools share the one table, so a `delegate` and a batch (or two batches) cannot
   // claim the same path at the same time; a second table would make them blind to each
@@ -1084,6 +1144,7 @@ export function apply(ctx, config) {
       // Settlement is one of the two edges a live child stops at; a lease held past this
       // point would refuse every later writer until its TTL.
       releaseWriteLease(childId)
+      concurrency.release(childId)
       hooks.forget(childId)
       void Promise.resolve(retry.settle(childId, info, info?.runId)).catch((error) => {
         try {
@@ -1183,6 +1244,7 @@ export function apply(ctx, config) {
     // A worker may be disposed without a settlement edge (host shutdown, killed process),
     // so this is the second, independent release path for its write lease.
     releaseWriteLease(id)
+    concurrency.release(id)
     unregisterRootAgent(agent)
     supervision.scheduleReconcileInbox(id)
     // A disposed worker must not keep a supervision slot: until it is resumed its session
@@ -1246,6 +1308,30 @@ export function apply(ctx, config) {
       todoTracker,
       nextStep: createSwitchPreStep({ switchNotices, logger: ctx.logger, supervisionTurnState }),
     }),
+    { global: true },
+  )
+
+  if (typeof ctx.inject === 'function') {
+    ctx.inject(['llm'], (llmCtx) => {
+      llmCtx.effect(
+        () =>
+          installThinkingOutboundGuard({
+            llm: llmCtx.llm,
+            stripGeminiReasoningReplay: () => configValue(config, 'stripGeminiReasoningReplay', true) !== false,
+          }),
+        'orchestrator: thinking outbound guard',
+      )
+    })
+  }
+
+  ctx.on(
+    'llm/stream',
+    (_options, next) => {
+      const stream = next()
+      if (configValue(config, 'demuxThinkingTags', true) === false) return stream
+      if (!stream || typeof stream[Symbol.asyncIterator] !== 'function') return stream
+      return wrapThinkingDemuxStream(stream)
+    },
     { global: true },
   )
 }

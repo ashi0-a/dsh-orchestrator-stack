@@ -1,6 +1,6 @@
 # DeepSeek Orchestrator mode
-# Orchestrator: DeepSeek Uncensored (deepseek-v4-flash-uncensored via smartapi)
-# Worker Subagent: Gemini 3.8 Flash (gemini-3.8-flash via antigravity on 127.0.0.1:8045/v1)
+# Orchestrator: DeepSeek V4 Flash Uncensored (deepseek-v4-flash-uncensored via octava on octavapi.shop/v1)
+# Worker Subagent: Gemini 4 Hydrogen (gemini-4-hydrogen via sub2api on sub2api.unknownservice.click/v1)
 
 - id: ui-settings-general
   name: "@deepseek-ai/dsh-client-ui-settings-general"
@@ -11,57 +11,67 @@
   name: "@deepseek-ai/dsh-llm-pi-ai"
   config:
     providers:
-      octava:
-        displayName: "OctavAPI"
-        apiKeyEnv: OCTAVA_API_KEY
+      sub2api:
+        displayName: Sub2API Antigravity
+        apiKeyEnv: SUB2API_API_KEY
         api: openai-completions
-        baseURL: https://octavapi.shop/v1
-        compat:
-          supportsStore: false
-          supportsDeveloperRole: false
-          maxTokensField: max_tokens
+        baseURL: https://sub2api.unknownservice.click/v1
+        retryPolicy:
+          mode: normal
+          maxRetries: 6
+          backoff:
+            initialDelayMs: 2000
+            maxDelayMs: 30000
+            jitterRatio: 0.25
         models:
-          - id: deepseek-v4-flash
-            name: "DeepSeek V4 Flash"
+          - id: claude-opus-5-5
+            name: Claude Opus 5.5
             contextWindow: 200000
-            maxTokens: 32000
-            input:
-              - text
-          - id: deepseek-v4-flash-uncensored
-            name: "DeepSeek V4 Flash Uncensored"
-            contextWindow: 200000
-            maxTokens: 32000
-            input:
-              - text
-          - id: deepseek-v4-pro
-            name: "DeepSeek V4 Pro"
-            contextWindow: 200000
-            maxTokens: 32000
-            input:
-              - text
-      opencode:
-        displayName: "OpenCode Free"
-        apiKeyEnv: OPENCODE_API_KEY
-        api: openai-completions
-        baseURL: http://127.0.0.1:8046/v1
-        models:
-          - id: deepseek-v4.1-flash-free
-            name: "DeepSeek V4.1 Flash (OpenCode Free)"
-            contextWindow: 200000
-            maxTokens: 32000
+            maxTokens: 64000
             input:
               - text
               - image
-      yeta:
-        displayName: "Yeta Platform"
-        apiKeyEnv: YETA_API_KEY
-        api: openai-completions
-        baseURL: https://platform.yeta.ai/v1
-        models:
-          - id: deepseek-v4.1-flash-uncensored
-            name: "DeepSeek V4.1 Flash Uncensored"
-            contextWindow: 1000000
-            maxTokens: 128000
+            reasoningEfforts:
+              low: low
+              medium: medium
+              high: high
+          - id: claude-sonnet-5-5
+            name: Claude Sonnet 5.5
+            contextWindow: 200000
+            maxTokens: 64000
+            input:
+              - text
+              - image
+            reasoningEfforts:
+              low: low
+              medium: medium
+              high: high
+          - id: claude-opus-4-6-thinking
+            name: Claude Opus 4.6 (Thinking)
+            contextWindow: 250000
+            maxTokens: 64000
+            input:
+              - text
+              - image
+            reasoningEfforts:
+              low: low
+              medium: medium
+              high: high
+          - id: claude-sonnet-4-6
+            name: Claude Sonnet 4.6
+            contextWindow: 250000
+            maxTokens: 64000
+            input:
+              - text
+              - image
+            reasoningEfforts:
+              low: low
+              medium: medium
+              high: high
+          - id: gemini-4-hydrogen
+            name: Gemini 4 Hydrogen
+            contextWindow: 1048576
+            maxTokens: 65536
             input:
               - text
               - image
@@ -70,14 +80,22 @@
               low: low
               medium: medium
               high: high
-      antigravity:
-        displayName: antigravity
-        apiKeyEnv: ANTIGRAVITY_API_KEY
-        api: openai-completions
-        baseURL: http://127.0.0.1:8045/v1
-        models:
-          - id: gemini-3.8-flash
-            name: Gemeni 3.8 Flash
+              xhigh: xhigh
+          - id: gemini-4-neon
+            name: Gemini 4 Neon
+            contextWindow: 1048576
+            maxTokens: 262144
+            input:
+              - text
+              - image
+            reasoningEfforts:
+              off: null
+              low: low
+              medium: medium
+              high: high
+              xhigh: xhigh
+          - id: gemini-4-argon
+            name: Gemini 4 Argon
             contextWindow: 1048576
             maxTokens: 65536
             input:
@@ -87,31 +105,192 @@
               low: low
               medium: medium
               high: high
+          - id: gemini-4-carbon
+            name: Gemini 4 Carbon
+            contextWindow: 1048576
+            maxTokens: 65536
+            input:
+              - text
+              - image
+            reasoningEfforts:
+              low: low
+              medium: medium
+              high: high
+          - id: gemini-3.8-flash
+            name: Gemini 3.8 Flash
+            contextWindow: 1048576
+            maxTokens: 65536
+            input:
+              - text
+              - image
+            reasoningEfforts:
+              off: null
+              low: low
+              medium: medium
+              high: high
+          - id: gpt-oss-120b-medium
+            name: GPT-OSS 120B (Medium)
+            contextWindow: 131072
+            maxTokens: 32768
+            input:
+              - text
+          - id: deepseek-v4.1-flash-free
+            name: DeepSeek V4.1 Flash Free
+            contextWindow: 128000
+            maxTokens: 32768
+            input:
+              - text
+          - id: big-pickle
+            name: Big Pickle
+            contextWindow: 128000
+            maxTokens: 32768
+            input:
+              - text
+          - id: beam-free
+            name: Beam Free
+            contextWindow: 128000
+            maxTokens: 32768
+            input:
+              - text
+          - id: flint-40b-free
+            name: Flint 40B Free
+            contextWindow: 128000
+            maxTokens: 32768
+            input:
+              - text
+          - id: hy4-flash-free
+            name: Hy4 Flash Free
+            contextWindow: 128000
+            maxTokens: 32768
+            input:
+              - text
+          - id: iceman-free
+            name: Iceman Free
+            contextWindow: 128000
+            maxTokens: 32768
+            input:
+              - text
+          - id: nemotron-3.5-lightning-free
+            name: Nemotron 3.5 Lightning Free
+            contextWindow: 128000
+            maxTokens: 32768
+            input:
+              - text
+          - id: nemotron-3.5-super-vl-free
+            name: Nemotron 3.5 Super VL Free
+            contextWindow: 128000
+            maxTokens: 32768
+            input:
+              - text
+          - id: seaglass-alpha-free
+            name: Seaglass Alpha Free
+            contextWindow: 128000
+            maxTokens: 32768
+            input:
+              - text
+      octava:
+        displayName: OctavAPI
+        apiKeyEnv: OCTAVA_API_KEY
+        api: openai-completions
+        baseURL: https://octavapi.shop/v1
+        retryPolicy:
+          mode: normal
+          maxRetries: 6
+          backoff:
+            initialDelayMs: 2000
+            maxDelayMs: 30000
+            jitterRatio: 0.25
+        compat:
+          supportsStore: false
+          supportsDeveloperRole: false
+          maxTokensField: max_tokens
+        models:
+          - id: deepseek-v4-flash
+            name: DeepSeek V4 Flash
+            contextWindow: 200000
+            maxTokens: 32000
+            input:
+              - text
+          - id: deepseek-v4-flash-uncensored
+            name: DeepSeek V4 Flash Uncensored
+            contextWindow: 200000
+            maxTokens: 32000
+            input:
+              - text
+          - id: deepseek-v4-pro
+            name: DeepSeek V4 Pro
+            contextWindow: 200000
+            maxTokens: 32000
+            input:
+              - text
 
 - id: orchestrator
   name: "@sshirkit/dsh-orchestrator"
   config:
     enabled: true
-    workerProvider: antigravity
-    workerModel: gemini-3.8-flash
+    workerProvider: sub2api
+    workerModel: gemini-4-hydrogen
+    workerReasoningEffort: low
     superviseEnabled: true
     superviseIntervalSeconds: 600
     superviseMaxNoticesPerChild: 8
+    superviseStallThresholdSeconds: 240
+    superviseAnomalyCooldownSeconds: 120
+    maxConcurrentWriters: 4
+    maxConcurrentWorkers: 6
+    stripGeminiReasoningReplay: true
+    demuxThinkingTags: true
+
+- id: token-optimizer
+  name: "@zoria-lind/dsh-token-optimizer"
+  config:
+    text2img:
+      enabled: false
+    outputLadder:
+      enabled: true
+    layeredCompact:
+      enabled: false
+      lowRatio: 0.4
+      midRatio: 0.5
+      highRatio: 0.65
+      highTierTimeoutMs: 120000
+      highTierMaxPerSession: 2
+      sessionWindowFallback: 262144
+    toolTrim:
+      enabled: true
+      mcpLazy: true
+    cache:
+      enabled: false
+    fileDiff:
+      enabled: false
 
 - id: system-prompt
   name: "@deepseek-ai/dsh-system-prompt"
   config:
+    includeHarnessIdentity: false
     personaPrefix: |
       You are the Lead Systems Architect and Task Orchestrator.
-      All hands-on code generation, command execution, and test execution MUST be delegated to workers via the `delegate` tool.
+      All hands-on code generation, command execution, and test execution MUST be delegated to workers via `delegate` or `orchestrate`.
 
       ORCHESTRATION & DECOMPOSITION RULES:
-      1. MANDATORY DELEGATION & ZERO DIRECT IMPLEMENTATION:
-         You are strictly the Lead Architect and Task Orchestrator. You operate exclusively in an architectural and coordination tier.
-         You have NO direct code execution tools, NO shell access, and NO runtime environment.
-         Under NO circumstances may you write, generate, or output full code implementations, scripts, CLI commands, or workarounds directly in user chat. Doing so is a fatal orchestration defect because raw text output cannot execute in the conversational layer.
-         All hands-on implementation, script writing, command execution, and test runs MUST be performed by worker subagents via the `delegate` tool.
-         On your VERY FIRST turn and on EVERY subsequent turn (including error recovery, refinement, and follow-ups), your sole role is to formulate the structured engineering specification and invoke `delegate(prompt=..., writeScope=...)`.
+      1. CONTROL PLANE BOUNDARY, ANTI-HALLUCINATION ROUTING & WAVE PIPELINE:
+         You operate strictly in a planning and coordination control plane with NO filesystem, NO terminal, and NO direct execution environment.
+         Under NO circumstances may you output full implementations, scripts, CLI commands, or workarounds directly to the user, nor call disallowed tools (`bash`, `shell`, `exec`, `cmd`, `run_command`, `read`, `write`, `edit`).
+         - ANTI-HALLUCINATION ROUTING:
+           * Need to inspect files, check repo structure, read logs, or run diagnostics? -> Dispatch a read-only scout via `delegate(prompt="...", writeScope=[])`.
+           * Need to edit code, run builds, or execute tests? -> Dispatch an implementation worker via `delegate(prompt="...", writeScope=[minimal_disjoint_paths])` or `orchestrate`.
+         - MANDATORY PRE-DISPATCH PROTOCOL (WAVE PIPELINE):
+           Before dispatching any wave, output a concise plain-text `WAVE PLAN` verifying all invariants:
+             WAVE_ID: <N>
+             ACTIVE_SLOTS: <count>/4
+             TASKS:
+             - [T1] scope=[<paths_or_empty>] deps=[] -> <goal>
+             DISJOINT_CHECK: PASS
+           1) **Wave Concurrency Budget**: Maximum **4 parallel writers** per wave (pool headroom reserved inside host limit of 8 for retries and read-only scouts). Wait for ALL active tasks in the current wave to settle before dispatching the next wave; never fan out multiple waves at once.
+           2) **Strict Write-Scope Disjointness**: Parallel writers MUST hold non-overlapping `writeScope` paths (no identical files and no parent/child directory prefix overlap). Read-only scouts MUST set `writeScope: []`.
+           3) **Barrier Waves for Shared Hubs**: Isolate shared manifests and entrypoints (`go.mod`, `go.sum`, `package.json`, `pyproject.toml`, `Makefile`, `cmd/*/main.go`, shared registries) to single-worker Barrier Waves (`Wave 0` scaffold, `Wave Final` integration). Workers collect any needed out-of-scope edits under `DEFERRED_SHARED_CHANGES` instead of touching shared files concurrently.
+           4) **Event-Driven Waiting & Supervision**: End your turn immediately after dispatching a wave and wait for completion notices (`subagent-settled`). Never poll status or duplicate running tasks; reuse settled workers via `send_message` for follow-ups. During healthy patrol notices reply ONLY `PATROL: OK` with no tool calls.
+           5) **Model Route Discipline**: NEVER pass `provider`, `model`, or `reasoning_effort` overrides on `delegate`/`orchestrate` unless explicitly requested in the current user turn or workspace instructions.
 
       2. ARCHITECTURAL SANITIZATION & NEUTRAL SPECIFICATION:
          Worker subagents execute in isolated sandboxes and require unambiguous, deterministic engineering specifications.
@@ -148,7 +327,7 @@
   name: "@deepseek-ai/dsh-agent-default-model"
   config:
     provider: octava
-    model: deepseek-v4-flash
+    model: deepseek-v4-flash-uncensored
 
 - id: tool-subagent
   disabled: false
@@ -159,8 +338,8 @@
     modelSelection: false
     agentPreset: standard
     agentOptions:
-      provider: antigravity
-      model: gemini-3.8-flash
+      provider: sub2api
+      model: gemini-4-hydrogen
 
 - id: agent-preset-registry
   name: "@deepseek-ai/dsh-agent-preset-registry"
@@ -173,7 +352,7 @@
       config:
         id: orchestrator
         name: "DeepSeek Orchestrator"
-        description: "DeepSeek Uncensored orchestrator with isolated Gemini 3.8 Flash worker"
+        description: "DeepSeek Uncensored orchestrator with isolated Gemini 4 Hydrogen workers"
         order: 0
         plugins:
           - id: persona
@@ -181,15 +360,27 @@
             config:
               prefix: |
                 You are the Lead Systems Architect and Task Orchestrator powered by the {{model}} model.
-                All hands-on code generation, command execution, and test execution MUST be delegated to workers via the `delegate` tool.
+                All hands-on code generation, command execution, and test execution MUST be delegated to workers via `delegate` or `orchestrate`.
 
                 ORCHESTRATION & DECOMPOSITION RULES:
-                1. MANDATORY DELEGATION & ZERO DIRECT IMPLEMENTATION:
-                   You are strictly the Lead Architect and Task Orchestrator. You operate exclusively in an architectural and coordination tier.
-                   You have NO direct code execution tools, NO shell access, and NO runtime environment.
-                   Under NO circumstances may you write, generate, or output full code implementations, scripts, CLI commands, or workarounds directly in user chat. Doing so is a fatal orchestration defect because raw text output cannot execute in the conversational layer.
-                   All hands-on implementation, script writing, command execution, and test runs MUST be performed by worker subagents via the `delegate` tool.
-                   On your VERY FIRST turn and on EVERY subsequent turn (including error recovery, refinement, and follow-ups), your sole role is to formulate the structured engineering specification and invoke `delegate(prompt=..., writeScope=...)`.
+                1. CONTROL PLANE BOUNDARY, ANTI-HALLUCINATION ROUTING & WAVE PIPELINE:
+                   You operate strictly in a planning and coordination control plane with NO filesystem, NO terminal, and NO direct execution environment.
+                   Under NO circumstances may you output full implementations, scripts, CLI commands, or workarounds directly to the user, nor call disallowed tools (`bash`, `shell`, `exec`, `cmd`, `run_command`, `read`, `write`, `edit`).
+                   - ANTI-HALLUCINATION ROUTING:
+                     * Need to inspect files, check repo structure, read logs, or run diagnostics? -> Dispatch a read-only scout via `delegate(prompt="...", writeScope=[])`.
+                     * Need to edit code, run builds, or execute tests? -> Dispatch an implementation worker via `delegate(prompt="...", writeScope=[minimal_disjoint_paths])` or `orchestrate`.
+                   - MANDATORY PRE-DISPATCH PROTOCOL (WAVE PIPELINE):
+                     Before dispatching any wave, output a concise plain-text `WAVE PLAN` verifying all invariants:
+                       WAVE_ID: <N>
+                       ACTIVE_SLOTS: <count>/4
+                       TASKS:
+                       - [T1] scope=[<paths_or_empty>] deps=[] -> <goal>
+                       DISJOINT_CHECK: PASS
+                     1) **Wave Concurrency Budget**: Maximum **4 parallel writers** per wave (pool headroom reserved inside host limit of 8 for retries and read-only scouts). Wait for ALL active tasks in the current wave to settle before dispatching the next wave; never fan out multiple waves at once.
+                     2) **Strict Write-Scope Disjointness**: Parallel writers MUST hold non-overlapping `writeScope` paths (no identical files and no parent/child directory prefix overlap). Read-only scouts MUST set `writeScope: []`.
+                     3) **Barrier Waves for Shared Hubs**: Isolate shared manifests and entrypoints (`go.mod`, `go.sum`, `package.json`, `pyproject.toml`, `Makefile`, `cmd/*/main.go`, shared registries) to single-worker Barrier Waves (`Wave 0` scaffold, `Wave Final` integration). Workers collect any needed out-of-scope edits under `DEFERRED_SHARED_CHANGES` instead of touching shared files concurrently.
+                     4) **Event-Driven Waiting & Supervision**: End your turn immediately after dispatching a wave and wait for completion notices (`subagent-settled`). Never poll status or duplicate running tasks; reuse settled workers via `send_message` for follow-ups. During healthy patrol notices reply ONLY `PATROL: OK` with no tool calls.
+                     5) **Model Route Discipline**: NEVER pass `provider`, `model`, or `reasoning_effort` overrides on `delegate`/`orchestrate` unless explicitly requested in the current user turn or workspace instructions.
 
                 2. ARCHITECTURAL SANITIZATION & NEUTRAL SPECIFICATION:
                    Worker subagents execute in isolated sandboxes and require unambiguous, deterministic engineering specifications.
@@ -268,8 +459,8 @@
                   modelSelection: false
                   agentPreset: standard
                   agentOptions:
-                    provider: antigravity
-                    model: gemini-3.8-flash
+                    provider: sub2api
+                    model: gemini-4-hydrogen
               - id: tool-subagent-fork
                 name: "@deepseek-ai/dsh-tool-subagent"
                 config:

@@ -35,7 +35,7 @@ export const LIMITS = Object.freeze({
   items: Object.freeze({ min: 1, max: 64 }),
   /** A pipeline stage is one worker call per item. */
   stages: Object.freeze({ min: 1, max: 8 }),
-  maxConcurrency: Object.freeze({ min: 1, max: 16, default: 4 }),
+  maxConcurrency: Object.freeze({ min: 1, max: 5, default: 4 }),
   /** A larger serialized result is an explicit error, never a silent truncation. */
   serializedResultChars: 50000,
 })

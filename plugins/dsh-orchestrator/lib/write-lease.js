@@ -124,15 +124,15 @@ export function describeConflicts(conflicts, { limit = 6 } = {}) {
   const shown = rows.slice(0, Math.max(1, limit))
   const parts = shown.map(
     (row) =>
-      `${row.path} ← 子代理 ${row.childId}（租约 ${row.leaseId}，声明了 ${row.holderPath}，${formatTime(row.expiresAt)} 到期）`,
+      `${row.path} <- subagent ${row.childId} (lease ${row.leaseId}, claims ${row.holderPath}, expires ${formatTime(row.expiresAt)})`,
   )
   const rest = rows.length - shown.length
-  const tail = rest > 0 ? `；另有 ${rest} 处冲突未列出` : ''
+  const tail = rest > 0 ? `; and ${rest} more conflict(s)` : ''
   return (
-    '写作用域冲突：同一文件同一时间只允许一个写者。本次声明与已持有租约相交：' +
-    parts.join('；') +
+    'ERR_LEASE_CONFLICT: Write-scope overlap detected (single writer per file/subtree): ' +
+    parts.join('; ') +
     tail +
-    '。请改为串行派发，或把这些路径从其中一方的写作用域中移除。'
+    '. Action: (1) wait and serialize into the next Wave, (2) move shared manifests (go.mod, package.json, Makefile, entrypoints) to a single-worker Barrier Wave, or (3) pass writeScope: [] for read-only scout tasks.'
   )
 }
 

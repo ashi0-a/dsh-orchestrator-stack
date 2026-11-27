@@ -49,7 +49,7 @@ function messageOf(error) {
  */
 export function isMissingClosingMessage(settlement) {
   if (settlement === null || typeof settlement !== 'object') return false
-  if (settlement.stopReason !== 'error') return false
+  if (settlement.stopReason !== 'error' && settlement.stopReason !== 'completed') return false
   const output = Array.isArray(settlement.output)
     ? settlement.output
     : Array.isArray(settlement.lastAssistantMessage)
@@ -61,21 +61,17 @@ export function isMissingClosingMessage(settlement) {
       typeof block === 'object' &&
       block.type === 'text' &&
       typeof block.text === 'string' &&
-      block.text.length > 0,
+      block.text.trim().length > 0,
   )
 }
 
 /** The prompt injected into the child for one retry. */
 export function retryPromptText(childId, attempt) {
   return (
-    '插件自动重试（第 ' +
-    String(attempt) +
-    ' 次）：你上一次执行在没有给出收尾消息的情况下异常中断了。' +
-    '请先检查工作区当前状态，判断原任务进行到了哪一步，然后继续把它做完；' +
-    '如果其实已经完成，直接在回复中总结输出结论并正常结束本回合即可（主代理会自动接收你的收尾消息，无需额外调用 send_message 汇报）。' +
-    '你的子代理 id 是 ' +
-    JSON.stringify(childId) +
-    '。'
+    `Auto-retry (attempt ${String(attempt)}) for worker ${JSON.stringify(childId)}: ` +
+    'your previous run ended without a final closing text message. ' +
+    'Inspect the workspace state first, resume from where you stopped, and complete your assigned scope. ' +
+    'If the task is already finished, summarize the outcome directly as plain text (do NOT emit `<thinking>`, `</thinking>`, `<think>`, or `</think>` XML tags, and do NOT call `send_message` — your closing message goes to the parent automatically).'
   )
 }
 
@@ -83,27 +79,18 @@ export function retryPromptText(childId, attempt) {
 export function unavailableNotice(childId, attempts, windowMs) {
   const minutes = Math.max(1, Math.round(windowMs / 60000))
   return (
-    '【插件重试｜子代理 ' +
-    childId +
-    '】它在 ' +
-    String(minutes) +
-    ' 分钟内连续 ' +
-    String(attempts) +
-    ' 次快速断联（failed before it finished / It left no closing message），' +
-    '插件已停止自动重试，判定子代理模型可能不可用。请告知用户，并询问：' +
-    'A) 派生一个新的子代理重做，还是 B) 更换子代理模型后重试？' +
-    '在用户答复之前不要再对这个子代理自动重试，也不要自己换一个模型悄悄重发。'
+    `[Retry Exhausted | Worker ${childId}] Failed ${String(attempts)} consecutive times within ` +
+    `${String(minutes)} minute(s) without delivering a closing message. Automatic retries have stopped. ` +
+    'Report this to the user and ask whether to: A) spawn a fresh replacement worker, or B) retry with a different worker model. ' +
+    'Do NOT silently switch models or respawn without user confirmation.'
   )
 }
 
 /** The notice used when the retry prompt itself cannot be delivered. */
 export function retryFailedNotice(childId, reason) {
   return (
-    '【插件重试｜子代理 ' +
-    childId +
-    '】它断联后插件无法把重试提示送到它：' +
-    reason +
-    '。请告知用户，并询问：是否派生一个新的子代理重做，或更换子代理模型后重试？'
+    `[Retry Failed | Worker ${childId}] Could not deliver auto-retry prompt after disconnect: ${reason}. ` +
+    'Report this to the user and ask whether to spawn a fresh worker or switch the worker model.'
   )
 }
 

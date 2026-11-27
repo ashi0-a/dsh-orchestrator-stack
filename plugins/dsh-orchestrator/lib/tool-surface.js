@@ -60,7 +60,7 @@ export function installToolSurface({
   tools,
   allowed,
   enabled = () => true,
-  workerDeny = [DELEGATE_TOOL, ORCHESTRATE_TOOL],
+  workerDeny = [DELEGATE_TOOL, ORCHESTRATE_TOOL, 'subagent', 'subagent_fork'],
   disabledDeny = [DELEGATE_TOOL, ORCHESTRATE_TOOL],
   shadow = OFFICIAL_SHADOW,
 } = {}) {

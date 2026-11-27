@@ -14,22 +14,21 @@ import json
 
 TEST_SCRIPT_NODE = """
 import assert from 'node:assert/strict'
-import {
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import path from 'node:path'
+
+const libDir = process.env.DSH_ORCHESTRATOR_LIB || '/home/ashi/.gemini/antigravity/scratch/dsh-orchestrator-stack/plugins/dsh-orchestrator/lib'
+const {
   createRetry,
   isMissingClosingMessage,
   MAX_RETRIES,
   RETRY_WINDOW_MS,
-  RETRY_SOURCE_KIND,
-  unavailableNotice,
-  retryPromptText,
-} from '/home/ashi/.dsh/profiles/web/node_modules/@sshirkit/dsh-orchestrator/lib/retry.js'
+} = await import(pathToFileURL(path.join(libDir, 'retry.js')).href)
 
-import {
+const {
   summarize,
   composeNotice,
-  SUPERVISE_SOURCE_KIND,
-  SUPERVISION_NORMAL_TEXT,
-} from '/home/ashi/.dsh/profiles/web/node_modules/@sshirkit/dsh-orchestrator/lib/supervise.js'
+} = await import(pathToFileURL(path.join(libDir, 'supervise.js')).href)
 
 console.log('[*] Testing retry.js crash detection and resumption loop...')
 
@@ -81,7 +80,7 @@ now += 5000
 const status3 = await retryPolicy.settle(childId, CRASH_SETTLEMENT)
 assert.equal(status3, 'unavailable', 'Third crash exceeding budget must return unavailable status')
 assert.equal(notices.length, 1, 'Parent must receive notification after budget exhausted')
-assert(notices[0].text.includes('连续') || notices[0].text.includes('失败'), 'Notice text must indicate continuous failure')
+assert(notices[0].text.includes('Retry Exhausted') && notices[0].text.includes('consecutive'), 'Notice text must indicate consecutive retry exhaustion')
 console.log('    [PASS] Budget exhaustion stops retrying and wakes parent with notification.')
 
 // Test 3: Supervision loop & repetition detection
@@ -97,9 +96,9 @@ const summary = summarize(eventsWithLoop, { now: 5000, startedAt: 1000 })
 assert.equal(summary.repeated, 4, 'Repeated tool calls count must equal 4')
 console.log(`    [PASS] summarize detected repeated tool call count: ${summary.repeated}`)
 
-const notice = composeNotice([{ childId: 'worker-subagent-001', summary }], { now: 5000, index: 1, max: 3, repeatThreshold: 3 })
+const notice = composeNotice([{ childId: 'worker-subagent-001', startedAt: 1000, ...summary }], { now: 5000, index: 1, max: 8, repeatThreshold: 3 })
 assert(typeof notice === 'string' && notice.length > 0, 'Notice must be generated when repeated >= repeatThreshold')
-assert(notice.includes('打转') || notice.includes('重复') || notice.includes('巡检'), 'Notice must contain loop warning')
+assert(notice.includes('[SUPERVISOR #1/8') && notice.includes('[LOOPING]'), 'Notice must contain wave header and LOOPING status')
 console.log('    [PASS] composeNotice generates structured supervision notice for looping worker.')
 
 console.log('\\nAll retry and supervision engine unit tests passed successfully.')

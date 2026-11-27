@@ -17,8 +17,14 @@
 
 import { DELIVERY, LIMITS, ORCHESTRATE_TOOL, ORCHESTRATION_KIND, disabledToolMessage } from './api.js'
 import { assertObjectSchema, isJsonValue, validateJsonSchemaValue } from './schema.js'
-import { buildSpawnActivation, isDispatchEnabled, readRoute, readRouteOverride } from './worker.js'
-import { claimWriteScope, releaseWriteScope, requireWriteScope, writeScopeNotice } from './write-scope-tool.js'
+import {
+  buildSpawnActivation,
+  buildWorkerPrefix,
+  isDispatchEnabled,
+  readRoute,
+  readRouteOverride,
+} from './worker.js'
+import { claimWriteScope, releaseWriteScope, requireWriteScope } from './write-scope-tool.js'
 
 function isPlainObject(value) {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) return false
@@ -143,39 +149,43 @@ export function buildStagePrompt({
   previous,
   writeScope,
 }) {
+  const scopeList = Array.isArray(writeScope) ? writeScope : []
+  const explicitScope = Array.isArray(writeScope)
+  const isReadOnly = explicitScope ? scopeList.length === 0 : false
+  const prefix = buildWorkerPrefix({
+    writeScope: scopeList,
+    readOnly: isReadOnly,
+    workerTag: `orch_${itemIndex + 1}_${stageIndex + 1}`,
+  })
   const lines = [
     stage.prompt.trim(),
     '',
-    '你在批处理任务中负责其中一个阶段，看不到父会话，所需信息都在下面。',
+    'You are executing one stage of a batch orchestration. You cannot see the parent conversation; everything required is below.',
     '',
-    `阶段 "${stage.name}"（${stageIndex + 1}/${stageCount}），条目 ${itemIndex + 1}/${itemCount}。`,
+    `Stage "${stage.name}" (${stageIndex + 1}/${stageCount}), item ${itemIndex + 1}/${itemCount}.`,
     '',
-    '原始条目 (JSON):',
+    'Input Item (JSON):',
     JSON.stringify(item),
     '',
   ]
   if (previous === undefined) {
-    lines.push('这是第一个阶段，请直接产出该条目在本阶段的结果。')
+    lines.push('This is the first stage. Produce this stage result for the item above.')
   } else {
-    lines.push(`上一阶段 "${previous.stageName}" 输出 (JSON):`)
+    lines.push(`Previous stage "${previous.stageName}" output (JSON):`)
     lines.push(JSON.stringify(previous.output))
     lines.push('')
-    lines.push('在此基础上继续，产出该条目在本阶段的结果。')
+    lines.push('Continue from that output and produce this stage result.')
   }
   if (stage.schema !== undefined) {
     lines.push('')
     lines.push(
-      '本阶段返回一个 JSON 对象：优先调用一次 structured_output 工具，把最终对象传给它，不要用文本作答。',
+      'Return one JSON object matching the stage schema: call `structured_output` once with the final object if available, without extra prose.',
     )
     lines.push(
-      '若 structured_output 不可用，则只输出符合阶段 schema 的 JSON 对象，不要解释、不要 Markdown、不要代码块。',
+      'If `structured_output` is unavailable, output ONLY the raw JSON object matching the stage schema — no Markdown fences, no explanation, and no `<thinking>` tags.',
     )
   }
-  // Unlike a single delegation, a batch has no per-worker description carrying the
-  // declaration, so the constraint always travels with the prompt.
-  lines.push('')
-  lines.push(writeScopeNotice(writeScope))
-  return lines.join('\n')
+  return prefix + lines.join('\n')
 }
 
 /** Text parts of a worker's content output, concatenated in order. */
@@ -515,12 +525,12 @@ export function createOrchestrateTool({ defineTool, subagents, config, leases })
   // The plumbing still accepts the whitelist fields a shared factory passes down so a
   // caller does not have to branch, but they are unused here.
   const enabled = () => isDispatchEnabled(config)
-  const ruleLead = '主代理规则同 delegate。'
+  const ruleLead = 'Main agent rules match `delegate` (control plane only). '
   const body =
-    '按 item 派发子代理：单 stage 即批量扇出；多 stage 时各 item 独立走完阶段，无全局屏障，每阶段自动附带指令、原始 item 与上阶段输出。' +
-    '声明 schema 的阶段输出校验过的 JSON，否则为文本；单 item 失败置为 null 并记入 errors。' +
-    'maxConcurrency 限制并发数；调用必填 writeScope，整批共享一个写租约，冲突时整批失败不排队。' +
-    '无关批次可并发调用；单任务请用 delegate。'
+    'Run a homogeneous item pipeline across worker agents: a single stage fans out over items in parallel; multiple stages run sequentially per item without a global barrier, passing the original item and prior stage output automatically. ' +
+    'Stages with `schema` validate JSON output; others return text. Single-item failures record `null` in `results` and append to `errors`. ' +
+    '`maxConcurrency` bounds concurrent workers (1..5, default 4 to preserve host pool headroom). ' +
+    '`writeScope` is required ([] for read-only fan-outs; shared batch write lease otherwise, failing atomically with write-scope-conflict on overlap). Keep shared manifests in single-worker Barrier Waves; use `delegate` for distinct tasks.'
   const descriptionOf = () => (enabled() ? ruleLead + body : body)
 
   const tool = defineTool({
@@ -529,29 +539,28 @@ export function createOrchestrateTool({ defineTool, subagents, config, leases })
     parameters: {
       cwd: {
         type: 'string',
-        description: '初始工作目录（相对路径基于当前目录）；省略则继承。',
+        description: 'Initial working directory (relative paths resolve against current cwd; omit to inherit).',
       },
       writeScope: {
         type: 'array',
         required: true,
         items: { type: 'string' },
-        // Required, with no default and no minItems — the same conventions as `delegate`:
-        // omitting the field is `write-scope-missing`, an empty array is invalid.
+        // Required: `[]` designates read-only fan-outs; non-empty arrays share one batch lease.
         description:
-          '必填：允许写入的文件/目录清单（至少一项），整批共享一个写租约。' +
-          '派发前与在租作用域求交，冲突则整批失败并报 write-scope-conflict。' +
-          '相对路径基于 cwd；目录用 "/" 或 "/**"；不推荐 "*"。仅声明，不扩大权限也不阻止越界写入。',
+          'Required list of writable file/directory paths shared by the batch, or [] for read-only fan-outs (no write locks). ' +
+          'Checked against active write leases before dispatch; overlaps reject the whole batch with write-scope-conflict. ' +
+          'Relative paths resolve against cwd; directories use trailing "/" or "/**"; never pass "*".',
       },
       items: {
         type: 'array',
         required: true,
-        description: `JSON 条目数组（${LIMITS.items.min}..${LIMITS.items.max}），每项对应独立任务。`,
+        description: `JSON item array (${LIMITS.items.min}..${LIMITS.items.max}); each item spawns an independent pipeline.`,
         items: { type: 'json' },
       },
       stages: {
         type: 'array',
         required: true,
-        description: `顺序执行的阶段（${LIMITS.stages.min}..${LIMITS.stages.max}），单阶段即扇出。`,
+        description: `Ordered pipeline stages (${LIMITS.stages.min}..${LIMITS.stages.max}); one stage equals a parallel fan-out.`,
         items: {
           type: 'object',
           additionalProperties: false,
@@ -559,39 +568,39 @@ export function createOrchestrateTool({ defineTool, subagents, config, leases })
             name: {
               type: 'string',
               required: true,
-              description: '阶段名称，用于错误标识。',
+              description: 'Stage name used in output references and error reports.',
             },
             prompt: {
               type: 'string',
               required: true,
-              description: '阶段指令，自动附带原始条目与上阶段输出。',
+              description: 'Stage instructions (original item and prior stage output are appended automatically).',
             },
             schema: {
               type: 'object',
               additionalProperties: true,
               description:
-                '可选对象根 JSON Schema（支持 type/properties/required/additionalProperties/items/enum/const/oneOf）。',
+                'Optional object-root JSON Schema (supports type/properties/required/additionalProperties/items/enum/const/oneOf).',
             },
           },
         },
       },
       maxConcurrency: {
         type: 'integer',
-        description: `并发子代理上限（${LIMITS.maxConcurrency.min}..${LIMITS.maxConcurrency.max}，默认 ${LIMITS.maxConcurrency.default}）。`,
+        description: `Max parallel workers (${LIMITS.maxConcurrency.min}..${LIMITS.maxConcurrency.max}, default ${LIMITS.maxConcurrency.default}).`,
       },
       provider: {
         type: 'string',
         description:
-          '可选路由覆盖：仅当用户显式点名（当前消息或 AGENTS.md 等工作区指令）时与 model 同传；省略走 worker 路由。',
+          'Optional route override: pass with "model" ONLY when explicitly named in the current user request or workspace instructions; omit for default worker route.',
       },
       model: {
         type: 'string',
         description:
-          '可选路由覆盖：仅当用户显式点名（当前消息或 AGENTS.md 等工作区指令）时与 provider 同传；省略走 worker 路由。',
+          'Optional route override: pass with "provider" ONLY when explicitly named in the current user request or workspace instructions; omit for default worker route.',
       },
       reasoning_effort: {
         type: 'string',
-        description: '可选推理强度：仅当用户点名时才设置，须与 provider/model 同传。',
+        description: 'Optional reasoning effort override: set only when explicitly requested alongside provider/model.',
       },
     },
     output: {
@@ -686,7 +695,7 @@ export function createOrchestrateTool({ defineTool, subagents, config, leases })
       } finally {
         // The batch owns the lease until its last worker settles — including a thrown
         // failure or an abort — so no other writer can slip in between stages.
-        releaseWriteScope(leases, held)
+        if (held?.readOnly !== true) releaseWriteScope(leases, held)
       }
     },
   })

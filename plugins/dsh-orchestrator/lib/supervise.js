@@ -17,12 +17,15 @@
  * text extractors below, kept in one place because host fields may change.
  */
 
+import { stripLeakedThinkingFromText } from './thinking-guard.js'
+
 /**
  * `source.kind` the wiring should put on the queued message, so a second notice
  * for the same parent can be recognized as already pending.
  */
 export const SUPERVISE_SOURCE_KIND = 'orchestrator-supervision'
-export const SUPERVISION_NORMAL_TEXT = '巡检：正常'
+export const SUPERVISION_NORMAL_TEXT = 'PATROL: OK'
+export const LEGACY_SUPERVISION_NORMAL_TEXT = '巡检：正常'
 
 /** Only plugin-authored supervision messages participate in a supervision turn. */
 export function isSupervisionMessage(message) {
@@ -45,8 +48,10 @@ export function isPureSupervisionBatch(messages) {
 export function hasNormalDeclarationText(assistantMessage) {
   const content = assistantMessage?.content
   if (!Array.isArray(content)) return false
-  const isDeclaration = (line) =>
-    line.trim().replace(/^[*_`]+/, '').replace(/[*_`。.!！]+$/, '').trim() === SUPERVISION_NORMAL_TEXT
+  const isDeclaration = (line) => {
+    const normalized = line.trim().replace(/^[*_`]+/, '').replace(/[*_`。.!！]+$/, '').trim()
+    return normalized.toUpperCase() === SUPERVISION_NORMAL_TEXT || normalized === LEGACY_SUPERVISION_NORMAL_TEXT
+  }
   return content.some((part) => {
     if (part?.type !== 'text' || typeof part.text !== 'string') return false
     return part.text.split(/\r?\n/).some(isDeclaration)
@@ -57,10 +62,13 @@ export function hasNormalDeclarationText(assistantMessage) {
 const DEFAULTS = Object.freeze({
   enabled: true,
   intervalSeconds: 600,
-  maxNoticesPerChild: 3,
+  maxNoticesPerChild: 8,
   unlimited: false,
   notifyOnNoProgress: false,
   repeatThreshold: 3,
+  errorLoopThreshold: 4,
+  stallThresholdSeconds: 240,
+  anomalyCooldownSeconds: 120,
   noticeMaxChars: 2000,
 })
 
@@ -77,10 +85,10 @@ const REPEAT_WINDOW = 20
 const TEXT_LIMITS = [LAST_TEXT_MAX, 240, 180, 120, 80, 40, 0]
 
 const NOTICE_HINT = [
-  '请对每个子代理作出决定（以上子代理均仍在运行且尚未交付报告，本回合已硬禁止调用 todo_write）：',
-  'A) 方向正确（无需干预）：严禁调用任何工具，仅回复一行「巡检：正常」并立刻结束本回合；',
-  'B) 跑偏或打转：禁止回复「巡检：正常」，请直接用调研工具或 send_message 纠偏；',
-  'C) 需中止或换路：禁止回复「巡检：正常」，请先说明原因并用中断/控制或已有工具调整执行路线。',
+  'Decide per active worker (`todo_write` is disabled during patrol turns):',
+  'A) Healthy progress: call NO tools, reply ONLY `PATROL: OK` and end turn;',
+  'B) Off-track or looping: do NOT reply `PATROL: OK` — steer with `send_message`;',
+  'C) Stalled or failed approach: do NOT reply `PATROL: OK` — state reason and use `interrupt_agent` / allowed controls.',
 ].join('\n')
 
 // ---------------------------------------------------------------------------
@@ -195,18 +203,29 @@ function stableKey(value) {
  * wrappers the log may use. Non-text parts are ignored.
  */
 function extractText(value) {
-  if (typeof value === 'string') return value
+  if (typeof value === 'string') return stripLeakedThinkingFromText(value)
   if (Array.isArray(value)) {
     let text = ''
     for (const part of value) text += extractText(part)
     return text
   }
   if (value !== null && typeof value === 'object') {
-    if (typeof value.text === 'string') return value.text
-    if (typeof value.content === 'string') return value.content
+    // Non-text blocks (`reasoning`, `thinking`, `tool-call`, etc.) must never leak into
+    // supervision text previews; container objects with `type: 'message' | 'assistant'` still
+    // descend into their `.content` / `.message`.
+    if (
+      typeof value.type === 'string' &&
+      value.type !== 'text' &&
+      value.type !== 'message' &&
+      value.type !== 'assistant'
+    ) {
+      return ''
+    }
+    if (typeof value.text === 'string') return stripLeakedThinkingFromText(value.text)
+    if (typeof value.content === 'string') return stripLeakedThinkingFromText(value.content)
     if (Array.isArray(value.content)) return extractText(value.content)
     if (value.message !== undefined) return extractText(value.message)
-    if (typeof value.delta === 'string') return value.delta
+    if (typeof value.delta === 'string') return stripLeakedThinkingFromText(value.delta)
   }
   return ''
 }
@@ -276,6 +295,7 @@ export function summarize(events, { sinceSeq = 0, now, startedAt } = {}) {
   let lastTool
   let lastToolAt
   let lastText = ''
+  let consecutiveErrors = 0
   const signatures = []
 
   for (const event of list) {
@@ -305,20 +325,33 @@ export function summarize(events, { sinceSeq = 0, now, startedAt } = {}) {
         const args = toolArgs(event)
         signatures.push(`${tool}\u0000${stableKey(args === undefined ? null : args)}`)
       }
+    } else if (name === 'tool/result' || name === 'toolResult') {
+      const data = eventData(event)
+      const isError =
+        data.isError === true ||
+        data.message?.isError === true ||
+        data.meta?.isError === true ||
+        Boolean(data.error)
+      consecutiveErrors = isError ? consecutiveErrors + 1 : 0
     } else if (name === 'assistant/message') {
       const text = assistantText(event)
       if (text !== '') lastText = clip(text, LAST_TEXT_MAX)
     }
   }
 
+  const activityAnchor = lastActivityAt ?? started
+  const idleMs = activityAnchor === undefined ? 0 : Math.max(0, at - activityAnchor)
+
   return {
     turns,
     steps,
     runMs: started === undefined ? 0 : Math.max(0, at - started),
+    idleMs,
     toolCalls,
     lastTool,
     lastToolAt,
     repeated: maxRepeatCount(signatures),
+    consecutiveErrors,
     lastText,
     lastSeq,
     lastActivityAt,
@@ -356,65 +389,100 @@ function formatDuration(ms) {
   return `${seconds}s`
 }
 
-function renderRow(row, number, textLimit, at, threshold) {
-  const childId = typeof row.childId === 'string' && row.childId !== '' ? row.childId : '(未知)'
-  const label = typeof row.label === 'string' && row.label !== '' ? row.label : '未命名'
+function renderRow(row, number, textLimit, at, threshold, errorThreshold, stallMs) {
+  const childId = typeof row.childId === 'string' && row.childId !== '' ? row.childId : '(unknown)'
+  const label = typeof row.label === 'string' && row.label !== '' ? row.label : 'unnamed'
   const started = asNumber(row.startedAt)
   const runMs = started === undefined ? 0 : Math.max(0, at - started)
+  const computedIdle =
+    row.lastActivityAt !== undefined
+      ? Math.max(0, at - asNumber(row.lastActivityAt))
+      : started === undefined
+        ? 0
+        : Math.max(0, at - started)
+  const idleMs = nonNegativeInteger(row.idleMs, computedIdle)
   const turns = nonNegativeInteger(row.turns, 0)
   const steps = nonNegativeInteger(row.steps, 0)
   const toolCalls = nonNegativeInteger(row.toolCalls, 0)
   const repeated = nonNegativeInteger(row.repeated, 0)
-  const tool = typeof row.lastTool === 'string' && row.lastTool !== '' ? row.lastTool : '无'
+  const consecutiveErrors = nonNegativeInteger(row.consecutiveErrors, 0)
+  const tool = typeof row.lastTool === 'string' && row.lastTool !== '' ? row.lastTool : 'none'
   const lastText = typeof row.lastText === 'string' ? row.lastText : ''
 
+  const isLooping = repeated >= threshold || consecutiveErrors >= errorThreshold
+  const isStalled = stallMs > 0 && idleMs >= stallMs
+  const status = isLooping ? 'LOOPING' : isStalled ? 'STALLED' : 'RUNNING'
+
   const lines = [
-    `${number}) 子代理 ${childId}（仍在运行，尚未交付报告）`,
-    `   任务：${label}`,
-    `   已运行 ${formatDuration(runMs)} ｜ 轮次 ${turns} ｜ 步骤 ${steps}`,
-    `   自上次巡检新增工具调用 ${toolCalls} 次 ｜ 最近工具：${tool}`,
+    `${number}) ${childId} [${status}] run=${formatDuration(runMs)} idle=${formatDuration(idleMs)} turns=${turns} steps=${steps} newTools=${toolCalls} lastTool=${tool}`,
+    `   task: ${label}`,
   ]
   if (lastText !== '' && textLimit > 0) {
-    lines.push(`   最后输出：${clip(lastText, textLimit)} [仅最新文本前${textLimit}字摘录，不代表最终成败]`)
+    lines.push(`   lastText(${textLimit}): ${clip(lastText, textLimit)}`)
   }
   if (repeated >= threshold) {
-    lines.push(`   ⚠ 检测到同一工具调用连续重复 ${repeated} 次，可能原地打转`)
+    lines.push(`   ⚠ Repeated identical tool call ${repeated}x — possible loop.`)
   }
-  if (row.newEvents === 0) {
-    lines.push('   （自上次巡检无新活动）')
+  if (consecutiveErrors >= errorThreshold) {
+    lines.push(`   ⚠ Consecutive tool errors ${consecutiveErrors}x — possible error loop.`)
+  }
+  if (isStalled) {
+    lines.push(`   ⚠ No new worker activity for ${formatDuration(idleMs)} — possible stall.`)
+  } else if (row.newEvents === 0) {
+    lines.push('   (no new events since last patrol)')
   }
   return lines.join('\n')
 }
 
 /**
- * Build the Chinese notice for one parent's due children.
+ * Build a compact wave patrol digest for one parent's due or anomalous children.
  *
- * The result is strictly at most `maxChars` long. When it does not fit, each
- * child's `lastText` is shortened first; only if that is not enough are children
- * dropped from the end of the list, with a line saying how many were left out.
- * `index`/`max` are the notice number for that child and the per-child budget
- * (`max = 0` means unlimited, rendered as "第 N 次").
+ * Strictly bounded by `maxChars`: `lastText` is clipped first before dropping rows
+ * from the tail. Includes `[SUPERVISE_BUDGET_EXHAUSTED]` when a worker reaches its final
+ * patrol notice (`index >= max` with `max > 0`).
  */
-export function composeNotice(rows, { now, index, max, maxChars = 2000, repeatThreshold = 3 } = {}) {
+export function composeNotice(
+  rows,
+  {
+    now,
+    index,
+    max,
+    maxChars = 2000,
+    repeatThreshold = DEFAULTS.repeatThreshold,
+    errorLoopThreshold = DEFAULTS.errorLoopThreshold,
+    stallThresholdSeconds = DEFAULTS.stallThresholdSeconds,
+    activeCount,
+  } = {},
+) {
   const at = asNumber(now) ?? Date.now()
   const noticeIndex = positiveInteger(index, 1)
   const noticeMax = nonNegativeInteger(max, 0)
   const limitChars = positiveInteger(maxChars, DEFAULTS.noticeMaxChars)
   const threshold = positiveInteger(repeatThreshold, DEFAULTS.repeatThreshold)
+  const errorThreshold = positiveInteger(errorLoopThreshold, DEFAULTS.errorLoopThreshold)
+  const stallSeconds = nonNegativeNumber(stallThresholdSeconds, DEFAULTS.stallThresholdSeconds)
+  const stallMs = stallSeconds > 0 ? Math.round(stallSeconds * 1000) : 0
   const allRows = Array.isArray(rows) ? rows.filter((row) => row !== null && typeof row === 'object') : []
+  const active = nonNegativeInteger(activeCount, allRows.length)
 
   const header =
     noticeMax > 0
-      ? `【插件巡检｜第 ${noticeIndex}/${noticeMax} 次】以下内容由 dsh-orchestrator 自动生成，不是用户消息。`
-      : `【插件巡检｜第 ${noticeIndex} 次】以下内容由 dsh-orchestrator 自动生成，不是用户消息。`
+      ? `[SUPERVISOR #${noticeIndex}/${noticeMax} | active=${active}] Auto-generated patrol digest (not a user message).`
+      : `[SUPERVISOR #${noticeIndex} | active=${active}] Auto-generated patrol digest (not a user message).`
+
+  const budgetWarning =
+    noticeMax > 0 && noticeIndex >= noticeMax
+      ? `⚠ [SUPERVISE_BUDGET_EXHAUSTED] Final patrol notice (${noticeIndex}/${noticeMax}) — no further auto-wakeups will fire unless unlimited mode is enabled.`
+      : ''
 
   const build = (keep, textLimit) => {
     const parts = [header]
+    if (budgetWarning !== '') parts.push(budgetWarning)
     for (let i = 0; i < keep; i += 1) {
-      parts.push(renderRow(allRows[i], i + 1, textLimit, at, threshold))
+      parts.push(renderRow(allRows[i], i + 1, textLimit, at, threshold, errorThreshold, stallMs))
     }
     const dropped = allRows.length - keep
-    if (dropped > 0) parts.push(`另有 ${dropped} 个子代理未列出。`)
+    if (dropped > 0) parts.push(`... and ${dropped} more active worker(s) omitted for length.`)
     parts.push(NOTICE_HINT)
     return parts.join('\n')
   }
@@ -435,6 +503,12 @@ export function composeNotice(rows, { now, index, max, maxChars = 2000, repeatTh
 // createSupervisor
 // ---------------------------------------------------------------------------
 
+function nonNegativeNumber(value, fallback) {
+  const number = asNumber(value)
+  if (number === undefined || number < 0) return fallback
+  return number
+}
+
 function readConfig(config) {
   const source = config !== null && typeof config === 'object' ? config : {}
   return {
@@ -444,6 +518,9 @@ function readConfig(config) {
     unlimited: source.unlimited === true,
     notifyOnNoProgress: source.notifyOnNoProgress === true,
     repeatThreshold: positiveInteger(source.repeatThreshold, DEFAULTS.repeatThreshold),
+    errorLoopThreshold: positiveInteger(source.errorLoopThreshold, DEFAULTS.errorLoopThreshold),
+    stallThresholdSeconds: nonNegativeNumber(source.stallThresholdSeconds, DEFAULTS.stallThresholdSeconds),
+    anomalyCooldownSeconds: positiveNumber(source.anomalyCooldownSeconds, DEFAULTS.anomalyCooldownSeconds),
     noticeMaxChars: positiveInteger(source.noticeMaxChars, DEFAULTS.noticeMaxChars),
   }
 }
@@ -527,6 +604,7 @@ export function createSupervisor(options = {}) {
       // A plain re-track refreshes the task and the deadline but keeps the budget used.
       noticesSent: resumed ? 0 : previous?.noticesSent ?? 0,
       lastSeq: resumed ? sinceSeq ?? previous?.lastSeq ?? 0 : 0,
+      lastAnomalyAt: resumed ? 0 : previous?.lastAnomalyAt ?? 0,
       intervalMs,
     })
   }
@@ -556,6 +634,8 @@ export function createSupervisor(options = {}) {
     try {
       const at = asNumber(nowOverride) ?? currentTime()
       const intervalMs = intervalMsOf(config)
+      const stallMs = config.stallThresholdSeconds > 0 ? Math.round(config.stallThresholdSeconds * 1000) : 0
+      const cooldownMs = Math.max(1000, Math.round(config.anomalyCooldownSeconds * 1000))
 
       // A parent that is gone takes every registration with it, before any reads.
       const parentIds = new Set()
@@ -577,8 +657,9 @@ export function createSupervisor(options = {}) {
       }
       if (entries.size === 0) return
 
-      /** parentId -> [{ entry, summary }] for this tick's due, notifying children. */
+      /** parentId -> [{ entry, summary, isAnomaly }] for this tick's due or anomalous children. */
       const dueByParent = new Map()
+      const activeByParent = new Map()
 
       for (const entry of [...entries.values()]) {
         // A callback may have forgotten it while we awaited a previous entry.
@@ -598,6 +679,8 @@ export function createSupervisor(options = {}) {
           continue
         }
 
+        activeByParent.set(entry.parentId, (activeByParent.get(entry.parentId) ?? 0) + 1)
+
         // A changed interval takes effect at once. Shift the deadline by the same
         // delta, so shrinking can make it due right now and growing delays it,
         // without losing an advance already made for a skipped notice.
@@ -607,7 +690,9 @@ export function createSupervisor(options = {}) {
           entry.intervalMs = intervalMs
         }
 
-        if (at < entry.nextDueAt) continue
+        const dueByInterval = at >= entry.nextDueAt
+        const canCheckAnomaly = entry.lastAnomalyAt === 0 || at - entry.lastAnomalyAt >= cooldownMs
+        if (!dueByInterval && !canCheckAnomaly) continue
 
         // The budget is spent, but the child is not forgotten: raising the budget or
         // switching to unlimited mid-run must resume supervision of this same child.
@@ -631,24 +716,29 @@ export function createSupervisor(options = {}) {
           continue
         }
 
-        const looping = summary.repeated >= config.repeatThreshold
-        // No new events and no loop is not worth a turn, unless asked to always report.
-        // Unlimited supervision means "keep reporting until the child stops, delivers or
-        // ends", so a quiet child is still reported every interval.
-        if (summary.newEvents === 0 && !looping && !config.notifyOnNoProgress && !config.unlimited) {
+        const looping =
+          summary.repeated >= config.repeatThreshold ||
+          summary.consecutiveErrors >= config.errorLoopThreshold
+        const stalled = stallMs > 0 && summary.idleMs >= stallMs
+        const isAnomaly = looping || stalled
+
+        if (!dueByInterval) {
+          // Before the scheduled heartbeat, wake ONLY on an uncooled anomaly.
+          if (!isAnomaly || !canCheckAnomaly) continue
+        } else if (summary.newEvents === 0 && !isAnomaly && !config.notifyOnNoProgress && !config.unlimited) {
           entry.nextDueAt = at + intervalMs
           continue
         }
 
         const batch = dueByParent.get(entry.parentId)
         if (batch === undefined) {
-          dueByParent.set(entry.parentId, [{ entry, summary }])
+          dueByParent.set(entry.parentId, [{ entry, summary, isAnomaly }])
         } else {
-          batch.push({ entry, summary })
+          batch.push({ entry, summary, isAnomaly })
         }
       }
 
-      // One notice per parent, covering every due child of that parent.
+      // One notice per parent, covering every due or anomalous child of that parent.
       for (const [parentId, batch] of dueByParent) {
         const live = batch.filter(({ entry }) => entries.get(entry.childId) === entry)
         if (live.length === 0) continue
@@ -664,8 +754,10 @@ export function createSupervisor(options = {}) {
           }
         }
         if (alreadyPending) {
-          // Skip the whole parent, spend no budget, but do not re-check every tick.
-          for (const { entry } of live) entry.nextDueAt = at + intervalMs
+          // Skip the whole parent, spend no budget, and push back due interval deadlines.
+          for (const { entry } of live) {
+            if (at >= entry.nextDueAt) entry.nextDueAt = at + intervalMs
+          }
           continue
         }
 
@@ -679,18 +771,23 @@ export function createSupervisor(options = {}) {
           toolCalls: summary.toolCalls,
           lastTool: summary.lastTool,
           lastToolAt: summary.lastToolAt,
+          lastActivityAt: summary.lastActivityAt,
+          idleMs: summary.idleMs,
           repeated: summary.repeated,
+          consecutiveErrors: summary.consecutiveErrors,
           lastText: summary.lastText,
           newEvents: summary.newEvents,
         }))
         const composeMeta = {
           now: at,
           index,
-          // `max: 0` renders "第 N 次" without a denominator, which is exactly what an
-          // unlimited run should show.
+          // `max: 0` omits the denominator for unlimited runs.
           max: config.unlimited ? 0 : config.maxNoticesPerChild,
           maxChars: config.noticeMaxChars,
           repeatThreshold: config.repeatThreshold,
+          errorLoopThreshold: config.errorLoopThreshold,
+          stallThresholdSeconds: config.stallThresholdSeconds,
+          activeCount: activeByParent.get(parentId) ?? rows.length,
         }
         const text = composeNotice(rows, composeMeta)
 
@@ -713,12 +810,13 @@ export function createSupervisor(options = {}) {
 
         if (result === 'stale') continue
         if (result === 'queued') {
-          for (const { entry, summary } of live) {
+          for (const { entry, summary, isAnomaly } of live) {
             if (entries.get(entry.childId) !== entry) continue
             entry.noticesSent += 1
             // A tail window can report a lower max than a previous read; never go backwards.
             entry.lastSeq = Math.max(entry.lastSeq, summary.lastSeq)
             entry.nextDueAt = at + intervalMs
+            if (isAnomaly) entry.lastAnomalyAt = at
           }
         } else if (result === 'parent-gone') {
           for (const [childId, entry] of entries) {

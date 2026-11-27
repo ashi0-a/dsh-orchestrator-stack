@@ -1,15 +1,14 @@
 [Unit]
 Description=DeepSeek Harness Web UI Service
-After=network.target antigravity-tools.service
-Wants=antigravity-tools.service
+After=network.target
 
 [Service]
 Type=simple
 WorkingDirectory=%h
-ExecStart=/home/ashi/.local/bin/dsh web --no-open
+ExecStart=/usr/bin/dsh web --no-open
 Restart=on-failure
 RestartSec=3s
-Environment=PATH=/home/ashi/.local/bin:/home/ashi/.gemini/antigravity/bin:/usr/local/bin:/usr/bin
+Environment=PATH=/usr/local/bin:/usr/bin:/home/ashi/.local/bin:/home/ashi/.gemini/antigravity/bin
 Environment=DSH_HOME=%h/.dsh
 
 [Install]

@@ -25,14 +25,23 @@ def test_port_listening():
     print(f"    [PASS] Port {DSH_PORT} is open and listening.")
 
 def get_launch_token():
-    try:
-        with open(LOG_FILE, "r", encoding="utf-8") as f:
-            content = f.read()
-        tokens = re.findall(r"http://127\.0\.0\.1:3080/\?token=([a-zA-Z0-9_\-]+)", content)
-        if tokens:
-            return tokens[-1]
-    except Exception as e:
-        print(f"    Warning reading token from log: {e}")
+    for source in ("journal", "file"):
+        try:
+            if source == "journal":
+                res = subprocess.run(
+                    ["journalctl", "--user", "-u", "dsh-web.service", "-n", "120", "--no-pager"],
+                    capture_output=True,
+                    text=True,
+                )
+                content = res.stdout
+            else:
+                with open(LOG_FILE, "r", encoding="utf-8") as f:
+                    content = f.read()
+            tokens = re.findall(r"http://127\.0\.0\.1:3080/\?token=([a-zA-Z0-9_\-]+)", content)
+            if tokens:
+                return tokens[-1]
+        except Exception as e:
+            print(f"    Warning reading token from {source}: {e}")
     return None
 
 def test_http_endpoint():
@@ -75,13 +84,13 @@ def test_orchestrator_config():
     with open(PATCH_ACTIVE, "r", encoding="utf-8") as f:
         patch = f.read()
     assert "name: \"@sshirkit/dsh-orchestrator\"" in patch or "name: '@sshirkit/dsh-orchestrator'" in patch, "orchestrator not found in active patch"
-    assert "workerProvider: antigravity" in patch or "workerProvider: 'antigravity'" in patch, "workerProvider not antigravity"
-    assert "workerModel: gemini-3.8-flash" in patch or "workerModel: 'gemini-3.8-flash'" in patch, "workerModel not gemini-3.8-flash"
-    assert "deepseek-v4.1-flash-free" in patch, "default model not deepseek-v4.1-flash-free"
+    assert "workerProvider: sub2api" in patch or "workerProvider: 'sub2api'" in patch, "workerProvider not sub2api"
+    assert "workerModel: gemini-4-hydrogen" in patch or "workerModel: 'gemini-4-hydrogen'" in patch, "workerModel not gemini-4-hydrogen"
+    assert "octava" in patch and "deepseek-v4-flash-uncensored" in patch, "default model not octava/deepseek-v4-flash-uncensored"
     print("    [PASS] cordis.patch.yml has active orchestrator settings.")
 
     # 3. dsh-mode status CLI check
-    res = subprocess.run(["dsh-mode", "status"], capture_output=True, text=True, check=True)
+    res = subprocess.run(["/home/ashi/.gemini/antigravity/bin/dsh-mode", "status"], capture_output=True, text=True, check=True)
     assert "ORCHESTRATOR" in res.stdout, "dsh-mode status is not ORCHESTRATOR"
     assert "RUNNING" in res.stdout, "DSH Web UI is not RUNNING according to dsh-mode"
     print("    [PASS] dsh-mode status confirms active ORCHESTRATOR mode.")

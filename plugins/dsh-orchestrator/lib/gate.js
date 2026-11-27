@@ -38,9 +38,13 @@ import { RUN_CODE_TOOL, runCodeRefusal } from './run-code-guard.js'
 
 export { DELEGATE_TOOL }
 
-export const SUPERVISION_TODO_DENIAL = '[dsh-orchestrator] 当前为定时巡检回合，已禁止调用 todo_write。子代理仍在运行，请勿推进主任务清单状态；如需纠偏请直接通过调研或 send_message / interrupt_agent 等方式处理，无需干预请仅回复「巡检：正常」。任务进度请在子代理交付结算（subagent-settled）或正常用户回合再更新。'
-export const SUPERVISION_NORMAL_DENIAL = '[dsh-orchestrator] 本回合已输出「巡检：正常」确认无需干预，已锁定后续工具调用，请立即结束本回合，勿再调用任何工具。'
-const SUPERVISION_WHITELIST_DENIAL = 'orchestrator: The requested tool is not in allowedTools for the current supervision turn. Use currently allowed tools to handle existing workers, or reply "巡检：正常" and end the turn.'
+export const SUPERVISION_TODO_DENIAL =
+  '[dsh-orchestrator] `todo_write` is disabled during supervision patrol turns while workers are still active. ' +
+  'Do not update the main task list until `subagent-settled` or a normal user turn; use allowed control tools (`send_message` / `interrupt_agent`) to steer if needed, or reply only `PATROL: OK` and end the turn.'
+export const SUPERVISION_NORMAL_DENIAL =
+  '[dsh-orchestrator] You already replied `PATROL: OK` in this supervision turn. Tool calls are now locked — end this turn immediately with no further tool calls.'
+const SUPERVISION_WHITELIST_DENIAL =
+  'orchestrator: The requested tool is not in allowedTools for the current supervision turn. Use currently allowed worker-control tools, or reply `PATROL: OK` and end the turn.'
 
 /** Bind supervision restrictions to one root agent and one exact turn. */
 export function createSupervisionTurnState() {
@@ -162,7 +166,11 @@ export function hiddenTools(catalog, allowed) {
  * and the `run_code` argument check can never drift into two slightly different messages.
  */
 function refusalFor(tool) {
-  return `orchestrator: "${tool}" is not available to the main agent. The main agent only plans; hand every action to a worker with the delegate or orchestrate tools.`
+  return (
+    `orchestrator: "${tool}" is disabled in main-agent control plane mode. ` +
+    'Instead of retrying shell/file tools: dispatch a read-only scout via `delegate(writeScope=[])` to inspect/search/read, ' +
+    'or dispatch a worker via `delegate(writeScope=[minimal_paths])` / `orchestrate` to edit, build, or test.'
+  )
 }
 
 /**

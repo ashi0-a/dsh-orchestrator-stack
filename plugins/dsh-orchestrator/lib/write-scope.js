@@ -125,10 +125,7 @@ export function parseWriteScope(value) {
     )
   }
   if (list.length === 0) {
-    return refusal(
-      WRITE_SCOPE_CODES.empty,
-      'write_scope 是空数组：写作用域必须至少声明一个要修改的文件或目录。',
-    )
+    return { ok: true, entries: [], readOnly: true }
   }
   const entries = []
   for (let index = 0; index < list.length; index += 1) {
@@ -299,6 +296,17 @@ function finalize(entries) {
 export function normalizeScope(entries, cwd, { caseInsensitive, realpath } = {}) {
   const parsed = parseWriteScope(entries)
   if (!parsed.ok) return parsed
+  if (parsed.readOnly === true) {
+    return {
+      ok: true,
+      scope: Object.freeze([]),
+      entries: Object.freeze([]),
+      readOnly: true,
+      root: false,
+      outsideWorkspace: Object.freeze([]),
+      unresolved: Object.freeze([]),
+    }
+  }
 
   let base
   if (isNonEmptyString(cwd)) {

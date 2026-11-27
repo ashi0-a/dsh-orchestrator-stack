@@ -1,23 +1,76 @@
 # Gemini Direct mode (Baseline)
-# In this mode, Gemini 3.8 Flash is the default model directly handling requests.
+# In this mode, Gemini 4 Hydrogen via Sub2API handles requests directly without delegation.
+
 - id: ui-settings-general
   name: "@deepseek-ai/dsh-client-ui-settings-general"
   config:
     welcomeNoticeVersion: 2026-09-28.1
+
 - id: llm-pi-ai
   name: "@deepseek-ai/dsh-llm-pi-ai"
   config:
     providers:
-      smartapi:
-        displayName: smartapi
-        apiKeyEnv: SMARTAPI_API_KEY
+      sub2api:
+        displayName: Sub2API Antigravity
+        apiKeyEnv: SUB2API_API_KEY
         api: openai-completions
-        baseURL: https://api.smartapi.pro/v1
+        baseURL: https://sub2api.unknownservice.click/v1
+        retryPolicy:
+          mode: normal
+          maxRetries: 6
+          backoff:
+            initialDelayMs: 2000
+            maxDelayMs: 30000
+            jitterRatio: 0.25
         models:
-          - id: deepseek-v4-flash-uncensored
-            name: DeepSeek Uncensored
-            contextWindow: 1000000
-            maxTokens: 384000
+          - id: claude-opus-5-5
+            name: Claude Opus 5.5
+            contextWindow: 200000
+            maxTokens: 64000
+            input:
+              - text
+              - image
+            reasoningEfforts:
+              low: low
+              medium: medium
+              high: high
+          - id: claude-sonnet-5-5
+            name: Claude Sonnet 5.5
+            contextWindow: 200000
+            maxTokens: 64000
+            input:
+              - text
+              - image
+            reasoningEfforts:
+              low: low
+              medium: medium
+              high: high
+          - id: claude-opus-4-6-thinking
+            name: Claude Opus 4.6 (Thinking)
+            contextWindow: 250000
+            maxTokens: 64000
+            input:
+              - text
+              - image
+            reasoningEfforts:
+              low: low
+              medium: medium
+              high: high
+          - id: claude-sonnet-4-6
+            name: Claude Sonnet 4.6
+            contextWindow: 250000
+            maxTokens: 64000
+            input:
+              - text
+              - image
+            reasoningEfforts:
+              low: low
+              medium: medium
+              high: high
+          - id: gemini-4-hydrogen
+            name: Gemini 4 Hydrogen
+            contextWindow: 1048576
+            maxTokens: 65536
             input:
               - text
               - image
@@ -26,14 +79,22 @@
               low: low
               medium: medium
               high: high
-      antigravity:
-        displayName: antigravity
-        apiKeyEnv: ANTIGRAVITY_API_KEY
-        api: openai-completions
-        baseURL: http://127.0.0.1:8045/v1
-        models:
-          - id: gemini-3.8-flash
-            name: Gemeni 3.8 Flash
+              xhigh: xhigh
+          - id: gemini-4-neon
+            name: Gemini 4 Neon
+            contextWindow: 1048576
+            maxTokens: 262144
+            input:
+              - text
+              - image
+            reasoningEfforts:
+              off: null
+              low: low
+              medium: medium
+              high: high
+              xhigh: xhigh
+          - id: gemini-4-argon
+            name: Gemini 4 Argon
             contextWindow: 1048576
             maxTokens: 65536
             input:
@@ -43,14 +104,165 @@
               low: low
               medium: medium
               high: high
+          - id: gemini-4-carbon
+            name: Gemini 4 Carbon
+            contextWindow: 1048576
+            maxTokens: 65536
+            input:
+              - text
+              - image
+            reasoningEfforts:
+              low: low
+              medium: medium
+              high: high
+          - id: gemini-3.8-flash
+            name: Gemini 3.8 Flash
+            contextWindow: 1048576
+            maxTokens: 65536
+            input:
+              - text
+              - image
+            reasoningEfforts:
+              off: null
+              low: low
+              medium: medium
+              high: high
+          - id: gpt-oss-120b-medium
+            name: GPT-OSS 120B (Medium)
+            contextWindow: 131072
+            maxTokens: 32768
+            input:
+              - text
+          - id: deepseek-v4.1-flash-free
+            name: DeepSeek V4.1 Flash Free
+            contextWindow: 128000
+            maxTokens: 32768
+            input:
+              - text
+          - id: big-pickle
+            name: Big Pickle
+            contextWindow: 128000
+            maxTokens: 32768
+            input:
+              - text
+          - id: beam-free
+            name: Beam Free
+            contextWindow: 128000
+            maxTokens: 32768
+            input:
+              - text
+          - id: flint-40b-free
+            name: Flint 40B Free
+            contextWindow: 128000
+            maxTokens: 32768
+            input:
+              - text
+          - id: hy4-flash-free
+            name: Hy4 Flash Free
+            contextWindow: 128000
+            maxTokens: 32768
+            input:
+              - text
+          - id: iceman-free
+            name: Iceman Free
+            contextWindow: 128000
+            maxTokens: 32768
+            input:
+              - text
+          - id: nemotron-3.5-lightning-free
+            name: Nemotron 3.5 Lightning Free
+            contextWindow: 128000
+            maxTokens: 32768
+            input:
+              - text
+          - id: nemotron-3.5-super-vl-free
+            name: Nemotron 3.5 Super VL Free
+            contextWindow: 128000
+            maxTokens: 32768
+            input:
+              - text
+          - id: seaglass-alpha-free
+            name: Seaglass Alpha Free
+            contextWindow: 128000
+            maxTokens: 32768
+            input:
+              - text
+      octava:
+        displayName: OctavAPI
+        apiKeyEnv: OCTAVA_API_KEY
+        api: openai-completions
+        baseURL: https://octavapi.shop/v1
+        retryPolicy:
+          mode: normal
+          maxRetries: 6
+          backoff:
+            initialDelayMs: 2000
+            maxDelayMs: 30000
+            jitterRatio: 0.25
+        compat:
+          supportsStore: false
+          supportsDeveloperRole: false
+          maxTokensField: max_tokens
+        models:
+          - id: deepseek-v4-flash
+            name: DeepSeek V4 Flash
+            contextWindow: 200000
+            maxTokens: 32000
+            input:
+              - text
+          - id: deepseek-v4-flash-uncensored
+            name: DeepSeek V4 Flash Uncensored
+            contextWindow: 200000
+            maxTokens: 32000
+            input:
+              - text
+          - id: deepseek-v4-pro
+            name: DeepSeek V4 Pro
+            contextWindow: 200000
+            maxTokens: 32000
+            input:
+              - text
+
+- id: orchestrator
+  name: "@sshirkit/dsh-orchestrator"
+  config:
+    enabled: false
+    stripGeminiReasoningReplay: true
+    demuxThinkingTags: true
+
+- id: token-optimizer
+  name: "@zoria-lind/dsh-token-optimizer"
+  config:
+    text2img:
+      enabled: false
+    outputLadder:
+      enabled: true
+    layeredCompact:
+      enabled: false
+      lowRatio: 0.4
+      midRatio: 0.5
+      highRatio: 0.65
+      highTierTimeoutMs: 120000
+      highTierMaxPerSession: 2
+      sessionWindowFallback: 262144
+    toolTrim:
+      enabled: true
+      mcpLazy: true
+    cache:
+      enabled: false
+    fileDiff:
+      enabled: false
+
 - id: agent-default-model
   name: "@deepseek-ai/dsh-agent-default-model"
   config:
-    provider: antigravity
-    model: gemini-3.8-flash
+    provider: sub2api
+    model: gemini-4-hydrogen
+
 - id: tool-subagent
   disabled: true
   name: "@deepseek-ai/dsh-tool-subagent"
+
 - id: permission
   name: "@deepseek-ai/dsh-permission-presets"
   config:
@@ -65,5 +277,6 @@
         sandbox: danger-full-access
         approval: never
     defaultPreset: danger-full-access
+
 - id: harness-dev-context
   disabled: true

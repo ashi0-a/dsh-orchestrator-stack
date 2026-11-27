@@ -15,10 +15,23 @@
 
 import { DELEGATE_TOOL, DELIVERY, disabledToolMessage } from './api.js'
 import { mainAgentRule } from './rules.js'
-import { buildSpawnActivation, isDispatchEnabled, languageNote, readRoute, readRouteOverride } from './worker.js'
-import { WriteScopeError, WRITE_SCOPE_TOOL_CODES, claimWriteScope, requireWriteScope } from './write-scope-tool.js'
+import {
+  buildSpawnActivation,
+  buildWorkerPrefix,
+  isDispatchEnabled,
+  languageNote,
+  readRoute,
+  readRouteOverride,
+} from './worker.js'
+import {
+  WriteScopeError,
+  WRITE_SCOPE_TOOL_CODES,
+  claimWriteScope,
+  releaseWriteScope,
+  requireWriteScope,
+} from './write-scope-tool.js'
 
-export { DELEGATE_TOOL, languageNote, readRoute, readRouteOverride }
+export { DELEGATE_TOOL, buildWorkerPrefix, languageNote, readRoute, readRouteOverride }
 
 /**
  * The tool-level write-scope seam is shared with `orchestrate`, so both tools refuse with
@@ -28,11 +41,29 @@ export { DELEGATE_TOOL, languageNote, readRoute, readRouteOverride }
  */
 export { WriteScopeError, WRITE_SCOPE_TOOL_CODES } from './write-scope-tool.js'
 
-/** The delegate spec: the prompt carries the language note and delivery answers the parent. */
-export function buildActivation({ args, parent, route, maxDepth, signal }) {
+/** The delegate spec: the prompt carries the structured worker contract and delivery answers the parent. */
+export function buildActivation({
+  args,
+  parent,
+  route,
+  maxDepth,
+  signal,
+  writeScope,
+  readOnly,
+  workerTag,
+}) {
+  const scope = Array.isArray(writeScope)
+    ? writeScope
+    : Array.isArray(args?.writeScope)
+      ? args.writeScope
+      : []
+  const explicitScopeProvided = Array.isArray(writeScope) || Array.isArray(args?.writeScope)
+  const isReadOnly =
+    typeof readOnly === 'boolean' ? readOnly : explicitScopeProvided ? scope.length === 0 : false
+  const tag = workerTag ?? args?.description ?? 'delegate'
   return buildSpawnActivation({
     cwd: args.cwd,
-    prompt: languageNote(args.prompt) + args.prompt,
+    prompt: buildWorkerPrefix({ writeScope: scope, readOnly: isReadOnly, workerTag: tag }) + args.prompt,
     label: args.description,
     parent,
     route,
@@ -50,6 +81,8 @@ export function createDelegateTool({
   allowedTools,
   deniedTools,
   leases,
+  checkConcurrency,
+  concurrency,
 }) {
   // `allowedTools` is the Allowed Tools whitelist the gate enforces: a function when the
   // host owns the list, read again whenever the description is rendered, so a settings
@@ -61,15 +94,16 @@ export function createDelegateTool({
   const enabled = () => isDispatchEnabled(config)
   const rule = () => mainAgentRule(liveAllowed())
   const body =
-    '把一个自包含任务交给子代理执行。子代理看不到本会话，prompt 须写清目标、允许修改的文件、验收命令与兜底方案，派发时必填 writeScope。' +
-    '调用立即返回子代理 id，结束时自动通知；严禁要求子代理用 send_message 汇报。' +
-    '子代理运行中可用 send_message 实时纠偏；已结束的子代理也可以通过 send_message 复用原代理因错返工或追加任务（保留其已有上下文），同一类型任务勿重新 delegate。' +
-    '多个独立任务在同一轮并发发起；同构批量请用 orchestrate。'
+    'Delegate a self-contained task to an isolated subagent worker (cannot see this conversation). ' +
+    'Prompt must state the goal, exact allowed files or read-only role, verification commands, and fallback plan; writeScope is required ([] for read-only scouts; minimal disjoint paths for writers). ' +
+    'Returns the subagent id immediately and auto-notifies on completion; NEVER ask workers to call send_message to report back. ' +
+    'Use send_message to steer active workers or reuse settled workers for fixes/follow-ups instead of spawning duplicates. ' +
+    'Dispatch one Wave at a time (max 4 parallel writers per wave); use orchestrate for homogeneous batches.'
   const descriptionOf = () => (enabled() ? rule() + body : body)
 
-  // A provisional id lets the lease be registered before the host names the child: the
-  // conflict has to be refused before `startActivation` (AC1). `rebind` moves the same
-  // lease to the real child id once the host has created it.
+  // A provisional id lets the lease and concurrency slot be registered before the host names
+  // the child: a conflict is refused before `startActivation`. `rebind` moves both to the real
+  // child id once the host creates it.
   let pending = 0
   const nextPendingChildId = (parent) => {
     pending += 1
@@ -77,13 +111,13 @@ export function createDelegateTool({
   }
 
   /** Normalize and claim the declared scope. A missing declaration is refused here. */
-  const acquireLease = (args, exec, parent) =>
+  const acquireLease = (args, exec, parent, childId) =>
     claimWriteScope({
       args,
       exec,
       parent,
       leases,
-      childId: nextPendingChildId(parent),
+      childId,
       tool: 'delegate',
     })
 
@@ -93,42 +127,42 @@ export function createDelegateTool({
     parameters: {
       cwd: {
         type: 'string',
-        description: '初始工作目录（相对路径基于当前目录）；省略则继承。',
+        description: 'Initial working directory (relative paths resolve against current cwd; omit to inherit).',
       },
       writeScope: {
         type: 'array',
         required: true,
         items: { type: 'string' },
-        // Required, with no default and no minItems: omitting the field is refused with
-        // `write-scope-missing`, while an empty array is refused as `write-scope-invalid`.
+        // Required: `[]` designates a read-only scout (no write lease acquired); non-empty
+        // declarations are checked against active leases before dispatch.
         description:
-          '必填：允许写入的文件/目录清单（至少一项）。' +
-          '派发前与在租作用域求交，冲突报 write-scope-conflict。' +
-          '相对路径基于 cwd；目录用 "/" 或 "/**"；不推荐 "*"。仅声明，不扩大权限也不阻止越界写入。',
+          'Required list of writable file/directory paths, or [] for a read-only scout (no write lock). ' +
+          'Checked against active write leases before dispatch; overlaps fail with write-scope-conflict. ' +
+          'Relative paths resolve against cwd; directories use trailing "/" or "/**"; never pass "*".',
       },
       description: {
         type: 'string',
         required: true,
-        description: '任务简述（3-5 词），用于展示。',
+        description: 'Short 3-5 word task summary shown in UI and wave plans.',
       },
       prompt: {
         type: 'string',
         required: true,
-        description: '交给子代理的完整任务说明；它看不到本会话。',
+        description: 'Complete self-contained instructions for the worker (it cannot see this conversation).',
       },
       provider: {
         type: 'string',
         description:
-          '可选路由覆盖：仅当用户显式点名（当前消息或 AGENTS.md 等工作区指令）时与 model 同传；省略走 worker 路由。',
+          'Optional route override: pass with "model" ONLY when explicitly named in the current user request or workspace instructions; omit for default worker route.',
       },
       model: {
         type: 'string',
         description:
-          '可选路由覆盖：仅当用户显式点名（当前消息或 AGENTS.md 等工作区指令）时与 provider 同传；省略走 worker 路由。',
+          'Optional route override: pass with "provider" ONLY when explicitly named in the current user request or workspace instructions; omit for default worker route.',
       },
       reasoning_effort: {
         type: 'string',
-        description: '可选推理强度：仅当用户点名时才设置，须与 provider/model 同传。',
+        description: 'Optional reasoning effort override: set only when explicitly requested alongside provider/model.',
       },
     },
     output: {
@@ -148,9 +182,9 @@ export function createDelegateTool({
           },
         },
       },
-      render: (_args, value) => [{ type: 'text', text: `已启动子代理 ${value.subagentId}` }],
+      render: (_args, value) => [{ type: 'text', text: `Started worker ${value.subagentId}` }],
     },
-    // Workers are independent by contract, so several may be started in one message.
+    // Workers are independent by contract, so several in one wave may be started in one message.
     isConcurrencySafe: () => true,
     async execute(args, exec) {
       if (!enabled()) throw new Error(disabledToolMessage(DELEGATE_TOOL))
@@ -165,35 +199,70 @@ export function createDelegateTool({
       // route is read at call time, so a changed route applies from this delegation on.
       const route = readRouteOverride(args, DELEGATE_TOOL) ?? readRoute(config)
       exec.signal.throwIfAborted()
-      const spec = buildActivation({
-        args,
-        parent,
-        route,
-        maxDepth: subagents.resolveMaxDepth(undefined),
-        signal: exec.signal,
-      })
-      // The lease is claimed before the host starts the child: a conflict is a refusal, not
-      // a post-mortem. `handedOff` is what separates a live child from a failed dispatch.
-      const held = acquireLease(args, exec, parent)
+      const pendingId = nextPendingChildId(parent)
+      // The lease is claimed before concurrency & activation: conflicts fail before spawn.
+      const held = acquireLease(args, exec, parent, pendingId)
+      const isReadOnly = held.readOnly === true
       let handedOff = false
+      let slotReserved = false
       try {
+        if (typeof checkConcurrency === 'function') {
+          const checked = checkConcurrency({
+            parent,
+            readOnly: isReadOnly,
+            scope: held.scope,
+            config,
+          })
+          if (checked === false || (checked && typeof checked === 'object' && checked.ok === false)) {
+            const msg =
+              (checked && typeof checked === 'object' && typeof checked.message === 'string' && checked.message) ||
+              'ERR_WAVE_POLICY: concurrent worker limit exceeded. Wait for active workers to settle before dispatching the next wave.'
+            throw new WriteScopeError(WRITE_SCOPE_TOOL_CODES.limit, msg)
+          }
+        }
+        if (concurrency && typeof concurrency.reserve === 'function') {
+          const reserved = concurrency.reserve({
+            slotId: pendingId,
+            parentId: typeof parent?.id === 'string' ? parent.id : '',
+            readOnly: isReadOnly,
+          })
+          if (reserved === false || (reserved && typeof reserved === 'object' && reserved.ok === false)) {
+            const msg =
+              (reserved && typeof reserved === 'object' && typeof reserved.message === 'string' && reserved.message) ||
+              'ERR_WAVE_POLICY: concurrent worker limit exceeded. Wait for active workers to settle before dispatching the next wave.'
+            throw new WriteScopeError(WRITE_SCOPE_TOOL_CODES.limit, msg)
+          }
+          slotReserved = true
+        }
+        const spec = buildActivation({
+          args,
+          parent,
+          route,
+          maxDepth: subagents.resolveMaxDepth(undefined),
+          signal: exec.signal,
+          writeScope: held.scope,
+          readOnly: isReadOnly,
+          workerTag: pendingId,
+        })
         const started = await subagents.startActivation(spec)
         const childId = started?.childId
         if (typeof childId !== 'string' || childId === '') {
           throw new Error('delegate: startActivation returned no child id')
         }
         let scope = held.scope
-        // `rebind` is what keeps the lease attached to the real child; a test double that
-        // only implements the acquire/release contract still gets a usable result.
-        if (typeof leases.rebind === 'function') {
+        // `rebind` is what keeps a writer lease attached to the real child; read-only scouts
+        // hold `'read-only'` without registering in `leases`.
+        if (!isReadOnly && typeof leases?.rebind === 'function') {
           const rebound = leases.rebind(held.leaseId, { childId })
           if (!rebound.ok) {
             throw new WriteScopeError(WRITE_SCOPE_TOOL_CODES.invalid, rebound.message)
           }
           if (Array.isArray(rebound.lease?.scope)) scope = rebound.lease.scope
         }
-        // From here on the child owns the lease: `subagent/end` and `agent/disposed` release
-        // it, because the child outlives this tool call.
+        if (slotReserved && concurrency && typeof concurrency.rebind === 'function') {
+          concurrency.rebind(pendingId, childId)
+        }
+        // From here on the child owns the lease & slot: `subagent/end` and `agent/disposed` release them.
         handedOff = true
         // Supervision is best-effort: a missing or broken callback must neither fail the
         // dispatch nor change what the main agent receives back.
@@ -210,10 +279,12 @@ export function createDelegateTool({
           writeScope: { leaseId: held.leaseId, scope: [...scope] },
         }
       } finally {
-        // A dispatch that never handed the child off must not leak its reservation. A live
-        // child's lease is released by the lifecycle hooks instead, not here.
-        if (!handedOff && typeof leases.release === 'function') {
-          leases.release(held.leaseId)
+        // A dispatch that never handed the child off must not leak its lease or concurrency slot.
+        if (!handedOff) {
+          if (!isReadOnly) releaseWriteScope(leases, held)
+          if (slotReserved && concurrency && typeof concurrency.release === 'function') {
+            concurrency.release(pendingId)
+          }
         }
       }
     },

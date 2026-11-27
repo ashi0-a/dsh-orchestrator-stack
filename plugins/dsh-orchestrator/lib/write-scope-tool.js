@@ -154,16 +154,19 @@ export function dispatchCwd(args, exec) {
  */
 export function claimWriteScope({ args, exec, parent, leases, childId, tool = '工具' }) {
   const declared = requireWriteScope(args, tool)
-  if (leases === undefined || typeof leases.acquire !== 'function') {
-    throw new WriteScopeError(
-      WRITE_SCOPE_TOOL_CODES.invalid,
-      `${tool} 收到 writeScope，但插件没有可用的写租约表（leases），无法与其他写者判重。`,
-    )
-  }
   const parsed = parseWriteScope(declared)
   if (!parsed.ok) throw writeScopeFailure(parsed)
   const normalized = normalizeScope(parsed.entries, dispatchCwd(args, exec))
   if (!normalized.ok) throw writeScopeFailure(normalized)
+  if (normalized.readOnly === true) {
+    return { leaseId: 'read-only', scope: [], readOnly: true }
+  }
+  if (leases === undefined || typeof leases.acquire !== 'function') {
+    throw new WriteScopeError(
+      WRITE_SCOPE_TOOL_CODES.invalid,
+      `${tool} received writeScope, but no lease table is available to detect write collisions.`,
+    )
+  }
   const acquired = leases.acquire({
     childId,
     parentId: typeof parent?.id === 'string' ? parent.id : '',
@@ -176,10 +179,14 @@ export function claimWriteScope({ args, exec, parent, leases, childId, tool = '�
   if (typeof lease?.leaseId !== 'string' || lease.leaseId === '') {
     throw new WriteScopeError(
       WRITE_SCOPE_TOOL_CODES.invalid,
-      `${tool}: 租约表没有返回可用的 leaseId，无法登记写作用域。`,
+      `${tool}: lease table did not return a usable leaseId.`,
     )
   }
-  return { leaseId: lease.leaseId, scope: Array.isArray(lease.scope) ? [...lease.scope] : [] }
+  return {
+    leaseId: lease.leaseId,
+    scope: Array.isArray(lease.scope) ? [...lease.scope] : [],
+    readOnly: false,
+  }
 }
 
 /**
@@ -190,7 +197,7 @@ export function claimWriteScope({ args, exec, parent, leases, childId, tool = '�
  * A teardown must not mask the dispatch result, and a leaked lease heals on its TTL.
  */
 export function releaseWriteScope(leases, held) {
-  if (held === undefined || held === null) return
+  if (held === undefined || held === null || held.readOnly === true || held.leaseId === 'read-only') return
   if (leases === undefined || typeof leases.release !== 'function') return
   try {
     leases.release(held.leaseId)
@@ -200,20 +207,23 @@ export function releaseWriteScope(leases, held) {
 }
 
 /**
- * The paragraph a worker of a batch reads. It is a constraint, not a grant: the
- * declaration does not widen the worker's tool surface, and a write outside it is the
- * later fingerprint check's business, not this one's.
- *
- * A batch always declares a scope, so there is no "no paragraph" answer: a caller that
- * reaches this function without one has broken the tool contract.
+ * The paragraph a worker reads. It is a constraint, not a grant: empty scope (`[]`)
+ * enforces read-only scout behavior; non-empty scope restricts writes strictly inside
+ * those paths and routes shared manifest edits to `DEFERRED_SHARED_CHANGES`.
  */
 export function writeScopeNotice(scope) {
-  if (!Array.isArray(scope) || scope.length === 0) {
-    throw new TypeError('writeScopeNotice requires a declared, non-empty scope')
+  if (!Array.isArray(scope)) {
+    throw new TypeError('writeScopeNotice requires a scope array')
+  }
+  if (scope.length === 0) {
+    return (
+      'ASSIGNED WRITE SCOPE: [] (READ-ONLY SCOUT). ' +
+      'Do NOT create, modify, or delete any files in the workspace. Only read/search/inspect and report your findings.'
+    )
   }
   return (
-    `本批次的写作用域（整批共享，允许写入这些路径）：${scope.join(', ')}。` +
-    '写作用域是声明而非授权：它不扩大你的工具权限，也不阻止你在声明外写入；' +
-    '但请把改动限制在上述路径内，不要修改声明外的文件。'
+    `ASSIGNED WRITE SCOPE (strict boundary): ${scope.join(', ')}. ` +
+    'Only create, modify, or delete files inside these declared paths. ' +
+    'If changes are needed outside your writeScope (e.g., go.mod, package.json, Makefile), do NOT edit them directly; list them under DEFERRED_SHARED_CHANGES in your final report.'
   )
 }
