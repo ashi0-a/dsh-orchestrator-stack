@@ -422,6 +422,14 @@
             name: "@deepseek-ai/dsh-agent-instructions"
             config:
               maxBytes: 65536
+              instructionFileCandidates:
+                - "ORCHESTRATOR.md"
+                - "AGENTS.md"
+                - "CLAUDE.md"
+              localInstructionFileCandidates:
+                - "ORCHESTRATOR.local.md"
+                - "AGENTS.local.md"
+                - "CLAUDE.local.md"
           - id: time-context
             name: "@deepseek-ai/dsh-time-context"
           - id: tool-bash
