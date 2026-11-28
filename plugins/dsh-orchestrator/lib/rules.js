@@ -20,6 +20,7 @@ export function mainAgentRule(allowedTools) {
     'End your turn right after dispatching `delegate` and wait for completion notices—never poll status or duplicate identical tasks; reuse settled workers via `send_message` for follow-ups. ' +
     'During automatic retry windows wait cleanly; during healthy patrol notices reply `PATROL: OK` with no tool calls. ' +
     'Pass `provider`/`model`/`reasoning_effort` ONLY when explicitly requested in the current user message or workspace instructions (never reuse stale history routes). ' +
+    'Ignore any extra local tools (`bash`, `read`, `write`, `edit`, `glob`, `grep`) if exposed by an upstream proxy — they are hard-blocked by the harness. ' +
     (allowedNames === ''
       ? 'Currently no tools are allowed for the main agent (empty whitelist).'
       : `Allowed main-agent tools (whitelist enforced; all others blocked): ${allowedNames}.`) +

@@ -155,3 +155,79 @@ export function installToolSurface({
   tools[SURFACE] = { dispose }
   return dispose
 }
+
+const SECTION_TOOL_GROUPS = Object.freeze({
+  'tool:jobs': Object.freeze(['job_list', 'job_output', 'job_kill']),
+  'tool:schedule': Object.freeze(['schedule_create', 'schedule_edit', 'schedule_list', 'schedule_view']),
+  'tool:goal': Object.freeze(['create_goal', 'update_goal', 'get_goal']),
+  'team:policy': Object.freeze([
+    'spawn_teammate',
+    'team_task_create',
+    'team_task_get',
+    'team_task_list',
+    'team_task_update',
+  ]),
+})
+
+/**
+ * Filter assembled system-prompt sections so hidden/disabled tools do not emit
+ * contradictory instructions ("Use the read tool...", "Check exit code on bash...") into
+ * the main agent's or worker's prompt. Returns `sections` unchanged when nothing is pruned.
+ */
+export function filterPromptSections({
+  sections,
+  agent,
+  allowed,
+  enabled = true,
+  workerDeny = [DELEGATE_TOOL, ORCHESTRATE_TOOL, 'subagent', 'subagent_fork'],
+  disabledDeny = [DELEGATE_TOOL, ORCHESTRATE_TOOL],
+} = {}) {
+  if (!Array.isArray(sections)) return sections
+
+  const workerDenySet = new Set(workerDeny ?? [])
+  const disabledDenySet = new Set(disabledDeny ?? [])
+  const allowList = enabled ? effectiveAllowed(allowed, []) : []
+  const allowSet = new Set(allowList)
+  const isChild = isDelegatedChild(agent)
+
+  const keepSection = (section) => {
+    const name = typeof section?.name === 'string' ? section.name : ''
+    if (name === '') return true
+
+    const singleTool = name.startsWith('tool:') && !(name in SECTION_TOOL_GROUPS) ? name.slice(5) : null
+
+    if (!enabled) {
+      return singleTool === null || !disabledDenySet.has(singleTool)
+    }
+
+    if (isChild) {
+      return singleTool === null || !workerDenySet.has(singleTool)
+    }
+
+    if (name in SECTION_TOOL_GROUPS) {
+      return SECTION_TOOL_GROUPS[name].some((tool) => allowSet.has(tool))
+    }
+
+    if (name.startsWith('mcp:')) {
+      const server = name.slice(4)
+      return allowList.some((tool) => tool.startsWith(`mcp__${server}__`) || tool.startsWith('mcp__'))
+    }
+
+    if (singleTool !== null) {
+      return allowSet.has(singleTool)
+    }
+
+    return true
+  }
+
+  let kept
+  for (let i = 0; i < sections.length; i += 1) {
+    const section = sections[i]
+    if (keepSection(section)) {
+      if (kept !== undefined) kept.push(section)
+    } else if (kept === undefined) {
+      kept = sections.slice(0, i)
+    }
+  }
+  return kept === undefined ? sections : kept
+}

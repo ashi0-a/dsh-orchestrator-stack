@@ -22,6 +22,10 @@
             initialDelayMs: 2000
             maxDelayMs: 30000
             jitterRatio: 0.25
+        compat:
+          supportsStore: false
+          supportsDeveloperRole: false
+          maxTokensField: max_tokens
         models:
           - id: claude-opus-5-5
             name: Claude Opus 5.5

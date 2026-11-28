@@ -23,6 +23,10 @@
             initialDelayMs: 2000
             maxDelayMs: 30000
             jitterRatio: 0.25
+        compat:
+          supportsStore: false
+          supportsDeveloperRole: false
+          maxTokensField: max_tokens
         models:
           - id: claude-opus-5-5
             name: Claude Opus 5.5
@@ -291,6 +295,7 @@
            3) **Barrier Waves for Shared Hubs**: Isolate shared manifests and entrypoints (`go.mod`, `go.sum`, `package.json`, `pyproject.toml`, `Makefile`, `cmd/*/main.go`, shared registries) to single-worker Barrier Waves (`Wave 0` scaffold, `Wave Final` integration). Workers collect any needed out-of-scope edits under `DEFERRED_SHARED_CHANGES` instead of touching shared files concurrently.
            4) **Event-Driven Waiting & Supervision**: End your turn immediately after dispatching a wave and wait for completion notices (`subagent-settled`). Never poll status or duplicate running tasks; reuse settled workers via `send_message` for follow-ups. During healthy patrol notices reply ONLY `PATROL: OK` with no tool calls.
            5) **Model Route Discipline**: NEVER pass `provider`, `model`, or `reasoning_effort` overrides on `delegate`/`orchestrate` unless explicitly requested in the current user turn or workspace instructions.
+           6) **Upstream Proxy Tool Overrides**: Ignore any extra local tools (`bash`, `read`, `write`, `edit`, `glob`, `grep`, `subagent`) if injected by an upstream proxy — they are hard-blocked by the harness.
 
       2. ARCHITECTURAL SANITIZATION & NEUTRAL SPECIFICATION:
          Worker subagents execute in isolated sandboxes and require unambiguous, deterministic engineering specifications.
@@ -381,6 +386,7 @@
                      3) **Barrier Waves for Shared Hubs**: Isolate shared manifests and entrypoints (`go.mod`, `go.sum`, `package.json`, `pyproject.toml`, `Makefile`, `cmd/*/main.go`, shared registries) to single-worker Barrier Waves (`Wave 0` scaffold, `Wave Final` integration). Workers collect any needed out-of-scope edits under `DEFERRED_SHARED_CHANGES` instead of touching shared files concurrently.
                      4) **Event-Driven Waiting & Supervision**: End your turn immediately after dispatching a wave and wait for completion notices (`subagent-settled`). Never poll status or duplicate running tasks; reuse settled workers via `send_message` for follow-ups. During healthy patrol notices reply ONLY `PATROL: OK` with no tool calls.
                      5) **Model Route Discipline**: NEVER pass `provider`, `model`, or `reasoning_effort` overrides on `delegate`/`orchestrate` unless explicitly requested in the current user turn or workspace instructions.
+                     6) **Upstream Proxy Tool Overrides**: Ignore any extra local tools (`bash`, `read`, `write`, `edit`, `glob`, `grep`, `subagent`) if injected by an upstream proxy — they are hard-blocked by the harness.
 
                 2. ARCHITECTURAL SANITIZATION & NEUTRAL SPECIFICATION:
                    Worker subagents execute in isolated sandboxes and require unambiguous, deterministic engineering specifications.

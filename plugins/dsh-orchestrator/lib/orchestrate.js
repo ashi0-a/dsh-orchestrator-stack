@@ -42,6 +42,7 @@ function within(value, bounds) {
 
 const ARGUMENT_KEYS = Object.freeze([
   'cwd',
+  'description',
   'items',
   'stages',
   'maxConcurrency',
@@ -110,6 +111,10 @@ export function parseOrchestrateArgs(args) {
         `"maxConcurrency" must be an integer in ${LIMITS.maxConcurrency.min}..${LIMITS.maxConcurrency.max} (got ${JSON.stringify(args.maxConcurrency)})`,
       )
     }
+  }
+
+  if (args.description !== undefined && typeof args.description !== 'string') {
+    fail('"description" must be a string')
   }
 
   let cwd
@@ -602,6 +607,10 @@ export function createOrchestrateTool({ defineTool, subagents, config, leases })
         type: 'string',
         description: 'Optional reasoning effort override: set only when explicitly requested alongside provider/model.',
       },
+      description: {
+        type: 'string',
+        description: 'Optional short summary of this orchestration batch.',
+      },
     },
     output: {
       schema: {
@@ -646,7 +655,8 @@ export function createOrchestrateTool({ defineTool, subagents, config, leases })
           type: 'text',
           text:
             `orchestration finished: ${value.results.filter((entry) => entry !== null).length}/${value.results.length} items, ` +
-            `${value.errors.length} errors, ${value.agentsStarted} workers started`,
+            `${value.errors.length} errors, ${value.agentsStarted} workers started\n` +
+            JSON.stringify({ results: value.results, errors: value.errors }, null, 2),
         },
       ],
     },

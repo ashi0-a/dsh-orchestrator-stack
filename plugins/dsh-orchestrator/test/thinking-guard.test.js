@@ -62,6 +62,10 @@ test('stripLeakedThinkingFromText handles closed and unclosed tags properly', ()
     stripLeakedThinkingFromText('<thinking>reasoning here\n\n**STATUS**: SUCCESS\nDetails', { hasToolCalls: false }),
     '**STATUS**: SUCCESS\nDetails',
   )
+  assert.equal(
+    stripLeakedThinkingFromText('<｜begin▁of▁sentence｜>### Result\nOK'),
+    '### Result\nOK',
+  )
 })
 
 test('sanitizeOutboundOptions strips Gemini reasoning replay while keeping clean messages identical', () => {
@@ -180,6 +184,23 @@ test('wrapThinkingDemuxStream demultiplexes closed, split-chunk, and unclosed th
   const plainAssembled = assemble(await collect(wrapThinkingDemuxStream(plainStream())))
   assert.deepEqual(plainAssembled.blocks, [{ type: 'text', text: 'Hello world' }])
   assert.deepEqual(plainAssembled.replay, { intact: true })
+
+  // 6. Special DeepSeek sentinel stripped in detect + split passthrough, dropping replayState
+  async function* sentinelStream() {
+    yield { type: 'block-start', index: 0, blockType: 'text' }
+    yield { type: 'text-delta', index: 0, text: '<｜begin▁of▁sentence｜>### Status\nReady' }
+    yield { type: 'text-delta', index: 0, text: '<｜end' }
+    yield { type: 'text-delta', index: 0, text: '▁of▁sentence｜>' }
+    yield {
+      type: 'block-end',
+      index: 0,
+      block: { type: 'text', text: '<｜begin▁of▁sentence｜>### Status\nReady<｜end▁of▁sentence｜>' },
+    }
+    yield { type: 'finish', reason: { kind: 'stop' }, replayState: { shouldDrop: true } }
+  }
+  const sentinelAssembled = assemble(await collect(wrapThinkingDemuxStream(sentinelStream())))
+  assert.deepEqual(sentinelAssembled.blocks, [{ type: 'text', text: '### Status\nReady' }])
+  assert.equal(sentinelAssembled.replay, undefined)
 })
 
 test('integration with real @deepseek-ai/cordis and @deepseek-ai/dsh-llm', async () => {

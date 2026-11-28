@@ -84,6 +84,8 @@ test('delegate supports concurrent read-only scouts without touching leases tabl
   assert.deepEqual(s2.writeScope, { leaseId: 'read-only', scope: [] })
   assert.equal(calls.rebind, 1)
   assert.match(calls.start[1].prompt[0].text, /READ-ONLY SCOUT/)
+  assert.deepEqual(tool.output.render({}, w1), [{ type: 'text', text: 'Started worker child-1 (writeScope: /tmp/test-repo/src)' }])
+  assert.deepEqual(tool.output.render({}, s1), [{ type: 'text', text: 'Started worker child-2 (writeScope: [] read-only)' }])
 })
 
 test('delegate rejects write-scope overlap with actionable ERR_LEASE_CONFLICT guidance', async () => {
@@ -244,6 +246,7 @@ test('orchestrate uses maxConcurrency bounds 1..5 (default 4) and allows writeSc
   const res = await tool.execute(
     {
       writeScope: [],
+      description: 'Scan test items',
       items: [{ id: 1 }, { id: 2 }],
       stages: [{ name: 'scan', prompt: 'Scan item' }],
       maxConcurrency: 4,
@@ -253,6 +256,11 @@ test('orchestrate uses maxConcurrency bounds 1..5 (default 4) and allows writeSc
   assert.equal(res.agentsStarted, 2)
   assert.equal(res.errors.length, 0)
   assert.equal(started, 2)
+  const rendered = tool.output.render({}, res)
+  assert.equal(rendered.length, 1)
+  const [summaryLine, ...jsonLines] = rendered[0].text.split('\n')
+  assert.equal(summaryLine, 'orchestration finished: 2/2 items, 0 errors, 2 workers started')
+  assert.deepEqual(JSON.parse(jsonLines.join('\n')), { results: res.results, errors: res.errors })
   await assert.rejects(
     () =>
       tool.execute(

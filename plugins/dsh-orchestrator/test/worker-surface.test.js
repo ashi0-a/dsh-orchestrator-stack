@@ -6,7 +6,7 @@ import {
   allowGuard,
   hiddenTools,
 } from '../lib/gate.js'
-import { installToolSurface } from '../lib/tool-surface.js'
+import { installToolSurface, filterPromptSections } from '../lib/tool-surface.js'
 import { buildWorkerPrefix } from '../lib/worker.js'
 
 test('buildWorkerPrefix injects leaf contract, PEP 594, ephemeral ports, no-thinking rule, and shared deferral', () => {
@@ -71,4 +71,61 @@ test('gate.js redirects disallowed main-agent tools to delegate(writeScope=...) 
   assert.match(refusal, /delegate\(writeScope=\[minimal_paths\]\)/)
   assert.match(SUPERVISION_TODO_DENIAL, /PATROL: OK/)
   assert.match(SUPERVISION_NORMAL_DENIAL, /PATROL: OK/)
+})
+
+test('filterPromptSections strips hidden tool sections per role and preserves core/allowed sections', () => {
+  const sections = [
+    { name: 'persona:prefix', text: 'Orchestrator' },
+    { name: 'context:file-reference', text: '@file' },
+    { name: 'tool:delegate', text: 'Use delegate' },
+    { name: 'tool:bash', text: 'Use bash' },
+    { name: 'tool:read', text: 'Use read' },
+    { name: 'tool:glob', text: 'Use glob' },
+    { name: 'tool:grep', text: 'Use grep' },
+    { name: 'tool:jobs', text: 'Track background jobs' },
+    { name: 'tool:subagent', text: 'Start independent delegations with subagent' },
+    { name: 'team:policy', text: 'Team policy' },
+    { name: 'mcp:github', text: 'GitHub MCP' },
+  ]
+
+  const mainFiltered = filterPromptSections({
+    sections,
+    agent: { options: { subagentDepth: 0 } },
+    allowed: ['delegate', 'orchestrate', 'send_message'],
+    enabled: true,
+  })
+  assert.deepEqual(
+    mainFiltered.map((s) => s.name),
+    ['persona:prefix', 'context:file-reference', 'tool:delegate'],
+  )
+
+  const workerFiltered = filterPromptSections({
+    sections,
+    agent: { options: { subagentDepth: 1 } },
+    allowed: ['delegate', 'orchestrate'],
+    enabled: true,
+  })
+  assert.deepEqual(
+    workerFiltered.map((s) => s.name),
+    [
+      'persona:prefix',
+      'context:file-reference',
+      'tool:bash',
+      'tool:read',
+      'tool:glob',
+      'tool:grep',
+      'tool:jobs',
+      'team:policy',
+      'mcp:github',
+    ],
+  )
+
+  const disabledFiltered = filterPromptSections({
+    sections,
+    agent: { options: { subagentDepth: 0 } },
+    allowed: ['delegate'],
+    enabled: false,
+  })
+  assert.equal(disabledFiltered.some((s) => s.name === 'tool:bash'), true)
+  assert.equal(disabledFiltered.some((s) => s.name === 'tool:delegate'), false)
 })

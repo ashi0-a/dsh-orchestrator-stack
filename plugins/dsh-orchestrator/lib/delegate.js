@@ -182,7 +182,12 @@ export function createDelegateTool({
           },
         },
       },
-      render: (_args, value) => [{ type: 'text', text: `Started worker ${value.subagentId}` }],
+      render: (_args, value) => [
+        {
+          type: 'text',
+          text: `Started worker ${value.subagentId} (writeScope: ${value.writeScope?.scope?.length ? value.writeScope.scope.join(', ') : '[] read-only'})`,
+        },
+      ],
     },
     // Workers are independent by contract, so several in one wave may be started in one message.
     isConcurrencySafe: () => true,

@@ -29,8 +29,15 @@ const OPEN_TAG_PREFIXES = ['<thinking>', '<think>', '<thought>']
 const LEADING_UNCLOSED_OPEN_RE = /^\s*<(?:thinking|think|thought)>\s*/i
 const CLOSED_TAG_BLOCK_RE = /<(thinking|think|thought)>[\s\S]*?<\/\1>/gi
 const ANY_THINKING_TAG_RE = /<\/?(?:thinking|think|thought)>/i
+const SPECIAL_SENTINEL_RE = /<[｜|](?:begin|end)[▁_]+of[▁_]+sentence[｜|]>/gi
+const PARTIAL_SENTINEL_TAIL_RE = /<(?:[｜|][^>\n]{0,32})?$/
 const REPORT_BOUNDARY_RE = /\n\n(?=#{1,4}\s|\*\*(?:STATUS|Статус|Итог|Результат|Summary)\b|STATUS:|---+\n)/i
 const MAX_DETECT_WHITESPACE = 64
+
+function stripSpecialSentinels(text) {
+  if (typeof text !== 'string' || text === '') return text ?? ''
+  return text.replace(SPECIAL_SENTINEL_RE, '')
+}
 
 /** Detect Gemini family routes where `reasoning_content` replay causes inline tag mimicry. */
 export function isGeminiModel(model, _provider) {
@@ -54,10 +61,11 @@ function deepFreeze(value, seen = new Set()) {
  */
 export function stripLeakedThinkingFromText(text, { hasToolCalls = false } = {}) {
   if (typeof text !== 'string' || text === '') return text ?? ''
-  if (!ANY_THINKING_TAG_RE.test(text)) return text
+  let working = stripSpecialSentinels(text)
+  if (!ANY_THINKING_TAG_RE.test(working)) return working
 
-  let cleaned = text.replace(CLOSED_TAG_BLOCK_RE, '')
-  if (cleaned !== text) cleaned = cleaned.replace(/^\s+/, '')
+  let cleaned = working.replace(CLOSED_TAG_BLOCK_RE, '')
+  if (cleaned !== working) cleaned = cleaned.replace(/^\s+/, '')
 
   if (LEADING_UNCLOSED_OPEN_RE.test(cleaned)) {
     const remainder = cleaned.replace(LEADING_UNCLOSED_OPEN_RE, '')
@@ -237,10 +245,28 @@ export async function* wrapThinkingDemuxStream(iterable) {
     }
   }
 
+  const cleanSentinelSlice = (st, piece, { final = false } = {}) => {
+    const combined = st.sentinelBuf + (piece ?? '')
+    const cleaned = stripSpecialSentinels(combined)
+    if (cleaned !== combined) reshaped = true
+    if (final) {
+      st.sentinelBuf = ''
+      return cleaned
+    }
+    const tailMatch = PARTIAL_SENTINEL_TAIL_RE.exec(cleaned)
+    if (tailMatch !== null) {
+      st.sentinelBuf = tailMatch[0]
+      return cleaned.slice(0, tailMatch.index)
+    }
+    st.sentinelBuf = ''
+    return cleaned
+  }
+
   const pushAfterThinkingDelta = function* (st, piece) {
-    if (!piece) return
+    const safePiece = cleanSentinelSlice(st, piece)
+    if (!safePiece) return
     if (st.outTextIdx === -1) {
-      const trimmedLead = piece.replace(/^\s+/, '')
+      const trimmedLead = safePiece.replace(/^\s+/, '')
       if (trimmedLead === '') return
       st.outTextIdx = nextOutIndex++
       emittedTextBlock = true
@@ -249,8 +275,8 @@ export async function* wrapThinkingDemuxStream(iterable) {
       yield { type: 'text-delta', index: st.outTextIdx, text: trimmedLead }
       return
     }
-    st.afterText += piece
-    yield { type: 'text-delta', index: st.outTextIdx, text: piece }
+    st.afterText += safePiece
+    yield { type: 'text-delta', index: st.outTextIdx, text: safePiece }
   }
 
   const pushInThinkingDelta = function* (st, piece) {
@@ -287,6 +313,7 @@ export async function* wrapThinkingDemuxStream(iterable) {
     detectBuf: '',
     passthroughFull: '',
     holdBuf: '',
+    sentinelBuf: '',
     closeTag: '',
     outThinkIdx: -1,
     outTextIdx: -1,
@@ -297,6 +324,11 @@ export async function* wrapThinkingDemuxStream(iterable) {
 
   const pushDetectDelta = function* (st, piece) {
     st.detectBuf += piece
+    const cleanedDetect = stripSpecialSentinels(st.detectBuf)
+    if (cleanedDetect !== st.detectBuf) {
+      reshaped = true
+      st.detectBuf = cleanedDetect
+    }
     const trimmed = st.detectBuf.replace(/^\s+/, '')
 
     if (trimmed.length === 0) {
@@ -329,7 +361,10 @@ export async function* wrapThinkingDemuxStream(iterable) {
     }
 
     const lowerTrimmed = trimmed.toLowerCase()
-    if (OPEN_TAG_PREFIXES.some((prefix) => prefix.startsWith(lowerTrimmed))) {
+    if (
+      OPEN_TAG_PREFIXES.some((prefix) => prefix.startsWith(lowerTrimmed)) ||
+      /^<[｜|][^>\n]{0,32}$/.test(trimmed)
+    ) {
       return
     }
 
@@ -340,9 +375,12 @@ export async function* wrapThinkingDemuxStream(iterable) {
     emittedTextBlock = true
     yield { type: 'block-start', index: st.outTextIdx, blockType: 'text' }
     if (st.detectBuf.length > 0) {
-      st.passthroughFull += st.detectBuf
-      yield { type: 'text-delta', index: st.outTextIdx, text: st.detectBuf }
+      const safeEmit = cleanSentinelSlice(st, st.detectBuf)
       st.detectBuf = ''
+      if (safeEmit.length > 0) {
+        st.passthroughFull += safeEmit
+        yield { type: 'text-delta', index: st.outTextIdx, text: safeEmit }
+      }
     }
   }
 
@@ -376,8 +414,11 @@ export async function* wrapThinkingDemuxStream(iterable) {
         if (st.phase === 'detect') {
           yield* pushDetectDelta(st, delta)
         } else if (st.phase === 'passthrough') {
-          st.passthroughFull += delta
-          yield { ...chunk, index: st.outTextIdx }
+          const safeEmit = cleanSentinelSlice(st, delta)
+          if (safeEmit.length > 0) {
+            st.passthroughFull += safeEmit
+            yield { ...chunk, index: st.outTextIdx, text: safeEmit }
+          }
         } else if (st.phase === 'in-thinking') {
           yield* pushInThinkingDelta(st, delta)
         } else {
@@ -423,6 +464,11 @@ export async function* wrapThinkingDemuxStream(iterable) {
         }
 
         if (st.phase === 'detect') {
+          const cleanedBuf = stripSpecialSentinels(st.detectBuf)
+          if (cleanedBuf !== st.detectBuf) {
+            reshaped = true
+            st.detectBuf = cleanedBuf
+          }
           if (st.detectBuf.length > 0) {
             yield* flushPendingUnclosedAsReasoning()
             const outIndex = nextOutIndex++
@@ -430,14 +476,23 @@ export async function* wrapThinkingDemuxStream(iterable) {
             yield { type: 'block-start', index: outIndex, blockType: 'text' }
             yield { type: 'text-delta', index: outIndex, text: st.detectBuf }
             yield { type: 'block-end', index: outIndex, block: { type: 'text', text: st.detectBuf } }
-          } else if (typeof chunk.block?.text === 'string' && chunk.block.text.length === 0) {
+          } else if (reshaped || (typeof chunk.block?.text === 'string' && chunk.block.text.length === 0)) {
             yield* flushPendingUnclosedAsReasoning()
             const outIndex = nextOutIndex++
             yield { type: 'block-start', index: outIndex, blockType: 'text' }
             yield { type: 'block-end', index: outIndex, block: { type: 'text', text: '' } }
           }
         } else if (st.phase === 'passthrough') {
-          const finalText = typeof chunk.block?.text === 'string' ? chunk.block.text : st.passthroughFull
+          const tail = cleanSentinelSlice(st, '', { final: true })
+          if (tail.length > 0) {
+            st.passthroughFull += tail
+            yield { type: 'text-delta', index: st.outTextIdx, text: tail }
+          }
+          const finalText = reshaped
+            ? st.passthroughFull
+            : typeof chunk.block?.text === 'string'
+              ? chunk.block.text
+              : st.passthroughFull
           yield {
             type: 'block-end',
             index: st.outTextIdx,
@@ -452,6 +507,16 @@ export async function* wrapThinkingDemuxStream(iterable) {
           // Defer closing unclosed thinking block until next block or finish.
           pendingUnclosed = { outIndex: st.outThinkIdx, fullText: st.thinkingFull }
         } else if (st.phase === 'after-thinking') {
+          const tail = cleanSentinelSlice(st, '', { final: true })
+          if (tail.length > 0) {
+            if (st.outTextIdx === -1) {
+              st.outTextIdx = nextOutIndex++
+              emittedTextBlock = true
+              yield { type: 'block-start', index: st.outTextIdx, blockType: 'text' }
+            }
+            st.afterText += tail
+            yield { type: 'text-delta', index: st.outTextIdx, text: tail }
+          }
           if (st.outTextIdx !== -1) {
             yield {
               type: 'block-end',

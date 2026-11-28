@@ -17,9 +17,9 @@ import {
   isSupervisionMessage,
   summarize,
 } from './supervise.js'
-import { SWITCH_SOURCE_KIND, createSwitchNotices } from './switch-notice.js'
+import { SWITCH_SOURCE_KIND, createSwitchNotices, detectHistoricalDispatchState } from './switch-notice.js'
 import { installThinkingOutboundGuard, wrapThinkingDemuxStream } from './thinking-guard.js'
-import { installToolSurface } from './tool-surface.js'
+import { filterPromptSections, installToolSurface } from './tool-surface.js'
 import { isDispatchEnabled } from './worker.js'
 import { createWriteLeases } from './write-lease.js'
 
@@ -285,7 +285,8 @@ export function createSwitchPreStep({
         source: {
           kind: SWITCH_SOURCE_KIND,
           form: 'notice',
-          summary: notice.enabled ? '调度模式已开启' : '调度模式已关闭',
+          enabled: notice.enabled,
+          summary: notice.enabled ? 'Dispatch mode enabled' : 'Dispatch mode disabled',
         },
       })
       return {
@@ -1168,7 +1169,7 @@ export function apply(ctx, config) {
     rootAgents.set(agent.id, agent)
     sessionToRootAgent.set(agent.session, agent)
     todoTracker.bind(agent)
-    switchNotices.observe(agent.id)
+    switchNotices.observe(agent.id, { historicalEnabled: detectHistoricalDispatchState(agent.session?.log) })
     if (!dispatchEnabled()) return
     ctx.logger.info(
       `orchestrator: main agent ${agent.id}: armed whitelist gate (${gate.allowed.length} allowed: [${gate.allowed.join(', ')}])`,
@@ -1331,6 +1332,24 @@ export function apply(ctx, config) {
       if (configValue(config, 'demuxThinkingTags', true) === false) return stream
       if (!stream || typeof stream[Symbol.asyncIterator] !== 'function') return stream
       return wrapThinkingDemuxStream(stream)
+    },
+    { global: true },
+  )
+
+  ctx.on(
+    'system-prompt/assemble',
+    async (_assembly, context, next) => {
+      const current = await next()
+      if (!current || !Array.isArray(current.sections)) return current
+      const agent = context?.agent ?? context?.scope
+      if (!agent) return current
+      const filtered = filterPromptSections({
+        sections: current.sections,
+        agent,
+        allowed: allowedTools(),
+        enabled: dispatchEnabled(),
+      })
+      return filtered === current.sections ? current : { ...current, sections: filtered }
     },
     { global: true },
   )

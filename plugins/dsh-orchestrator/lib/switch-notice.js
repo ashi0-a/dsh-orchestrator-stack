@@ -27,16 +27,62 @@ export const SWITCH_SOURCE_KIND = 'orchestrator-switch'
 export function switchNoticeText(enabled) {
   if (enabled) {
     return (
-      '【插件状态变更】调度模式已切换为「开启」。' +
-      '你现在只负责规划：一切读/写/编辑/搜索/命令/抓取/检查都通过 delegate（单个任务）或 orchestrate（同构批量）交给子代理执行，' +
-      '主代理不再直接调用常规工具（它们已被拦截）。'
+      '[ORCHESTRATOR STATUS CHANGED] Dispatch mode is now ENABLED (this supersedes any earlier disabled notice in conversation history). ' +
+      'You operate strictly in the control plane: route ALL file inspection/search/read via `delegate(writeScope=[])` ' +
+      'and ALL edits/builds/tests via `delegate(writeScope=[minimal_paths])` or `orchestrate`. ' +
+      'Direct local tools (`bash`, `read`, `write`, `edit`, `glob`, `grep`) are HARD-BLOCKED even if listed by an upstream proxy.'
     )
   }
   return (
-    '【插件状态变更】调度模式已切换为「关闭」。' +
-    '你现在可以直接使用 read / write / edit / bash / glob / grep 等常规工具执行任务，' +
-    '不要再调用 delegate 或 orchestrate（它们已被拦截）。'
+    '[ORCHESTRATOR STATUS CHANGED] Dispatch mode is now DISABLED (this supersedes any earlier enabled notice in conversation history). ' +
+    'Use regular tools (`read`, `write`, `edit`, `bash`, `glob`, `grep`) directly; `delegate` and `orchestrate` are blocked.'
   )
+}
+
+function switchTextContent(data) {
+  const raw = data?.content ?? data?.message?.content
+  if (typeof raw === 'string') return raw
+  if (!Array.isArray(raw)) return ''
+  let text = ''
+  for (const part of raw) {
+    if (part !== null && typeof part === 'object' && typeof part.text === 'string') text += part.text
+  }
+  return text
+}
+
+/**
+ * Inspect session log events backwards to infer the most recent dispatch state seen by the
+ * root agent before a cold resume, preventing stale "disabled" notices in prior history from
+ * overriding live enabled state. Returns `boolean`, or `undefined` when unknown.
+ */
+export function detectHistoricalDispatchState(events) {
+  if (!Array.isArray(events) || events.length === 0) return undefined
+
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const ev = events[i]
+    if (ev?.type !== 'user/message') continue
+    const source = ev?.data?.source
+    if (source?.kind !== SWITCH_SOURCE_KIND) continue
+    if (typeof source.enabled === 'boolean') return source.enabled
+    const text = switchTextContent(ev.data)
+    if (/「关闭」|now DISABLED|switched to OFF/i.test(text)) return false
+    if (/「开启」|now ENABLED|switched to ON/i.test(text)) return true
+  }
+
+  for (let i = events.length - 1; i >= 0; i -= 1) {
+    const ev = events[i]
+    if (ev?.type !== 'request/header') continue
+    const tools = ev?.data?.header?.tools
+    if (!Array.isArray(tools)) continue
+    const names = new Set()
+    for (const tool of tools) {
+      if (typeof tool?.name === 'string' && tool.name !== '') names.add(tool.name)
+    }
+    if (names.has('delegate') && !names.has('bash')) return true
+    if (names.has('bash') && !names.has('delegate')) return false
+  }
+
+  return undefined
 }
 
 /**
@@ -75,7 +121,7 @@ export function createSwitchNotices({ readEnabled, logger } = {}) {
    * `agent/created` (a new agent needs a baseline). A change is only recorded when the
    * agent already had a baseline, so a fresh agent never inherits a phantom notice.
    */
-  const observe = (agentId) => {
+  const observe = (agentId, { historicalEnabled } = {}) => {
     if (typeof agentId !== 'string' || agentId === '') return
     let current
     try {
@@ -85,7 +131,12 @@ export function createSwitchNotices({ readEnabled, logger } = {}) {
       return
     }
     if (!baseline.has(agentId)) {
-      baseline.set(agentId, current)
+      if (typeof historicalEnabled === 'boolean') {
+        baseline.set(agentId, historicalEnabled)
+        if (historicalEnabled !== current) pending.set(agentId, current)
+      } else {
+        baseline.set(agentId, current)
+      }
       return
     }
     if (baseline.get(agentId) === current) {
