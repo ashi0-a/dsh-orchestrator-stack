@@ -1,6 +1,14 @@
 #!/usr/bin/env bash
 set -euo pipefail
 
+PLUGIN_ONLY=false
+for arg in "$@"; do
+  case "${arg}" in
+    --plugin-only) PLUGIN_ONLY=true ;;
+    *) echo "Unknown argument: ${arg}" >&2; exit 2 ;;
+  esac
+done
+
 REPO_ROOT="/home/ashi/.gemini/antigravity/scratch/dsh-orchestrator-stack"
 PLUGIN_DIR="${REPO_ROOT}/plugins/dsh-orchestrator"
 PROFILE_DIR="/home/ashi/.dsh/profiles/web"
@@ -26,6 +34,12 @@ pnpm install --offline || pnpm install
 PKG_DST="${PROFILE_DIR}/node_modules/@sshirkit/dsh-orchestrator"
 ls -ld "${PKG_DST}"
 test -f "${PKG_DST}/lib/thinking-guard.js"
+test -f "${PKG_DST}/lib/client.js"
+
+if [[ "${PLUGIN_ONLY}" == "true" ]]; then
+  echo "Plugin-only deploy complete (preserved cordis.patch*.yml, dsh-mode, and systemd unit)."
+  exit 0
+fi
 
 echo "[3/5] Deploying Cordis patches to ${PROFILE_DIR}..."
 install -m 0644 "${REPO_ROOT}/profile/cordis.patch.yml" "${PROFILE_DIR}/cordis.patch.yml"

@@ -29,7 +29,7 @@ window.__ModuleLoader__.load({
         'route.catalogFailed': '无法加载模型目录',
         'route.readonly': '当前不可写，无法保存',
         'route.saveFailed': '保存失败',
-        'route.note': '主代理的改动对新会话生效；子代理的改动从下一次委派起生效。所有子代理共用同一个模型。',
+        'route.note': '主代理的改动会立即应用到当前会话（同时作为新会话默认）；子代理的改动从下一次委派起生效。所有子代理共用同一个模型。',
         'route.search': '搜索模型…',
         'route.noMatch': '没有匹配的模型',
         'route.noMatchHint': '换个关键词，或清空搜索看全部',
@@ -49,7 +49,7 @@ window.__ModuleLoader__.load({
         'supervise.readonly': '当前不可写，无法保存',
         'supervise.countLabel': '子代理巡检次数',
         'supervise.unlimitedLabel': '无限次数巡检',
-        'supervise.countHint': '默认 3 次，设为 0 关闭巡检。开启右侧无限巡检后强制一直巡检，直至子代理停止、交付或结束。范围 0–20。',
+        'supervise.countHint': '默认 8 次，设为 0 关闭巡检。开启右侧无限巡检后强制一直巡检，直至子代理停止、交付或结束。范围 0–20。',
         'supervise.countInvalid': '请输入 0–20 之间的整数',
       }
       const en = {
@@ -64,7 +64,7 @@ window.__ModuleLoader__.load({
         'route.catalogFailed': 'Could not load the model catalog',
         'route.readonly': 'Not writable right now, cannot save',
         'route.saveFailed': 'Could not save',
-        'route.note': 'A main agent change applies to new sessions; a subagent change applies from the next delegation. All subagents share one model.',
+        'route.note': 'A main agent change applies to the current session immediately (and becomes the default for new sessions); a subagent change applies from the next delegation. All subagents share one model.',
         'route.search': 'Search models…',
         'route.noMatch': 'No matching models',
         'route.noMatchHint': 'Try another keyword, or clear the search to see everything',
@@ -84,7 +84,7 @@ window.__ModuleLoader__.load({
         'supervise.readonly': 'Not writable right now, cannot save',
         'supervise.countLabel': 'Subagent check count',
         'supervise.unlimitedLabel': 'Unlimited checks',
-        'supervise.countHint': 'Default 3; set 0 to turn checks off. Turn on Unlimited checks to keep checking until the subagent stops, delivers, or ends. Range 0–20.',
+        'supervise.countHint': 'Default 8; set 0 to turn checks off. Turn on Unlimited checks to keep checking until the subagent stops, delivers, or ends. Range 0–20.',
         'supervise.countInvalid': 'Enter an integer between 0 and 20',
       }
 
@@ -209,6 +209,38 @@ window.__ModuleLoader__.load({
         return landed ? null : t('route.saveFailed')
       }
 
+      /** Apply a selected main-agent route immediately to the currently open session. */
+      async function applySessionModel({ directory, selectSessionModel, sessionId, route, t }) {
+        if (typeof sessionId !== 'string' || sessionId === '') return null
+        if (!route || route.provider === '' || route.model === '') return null
+        const selection = {
+          provider: route.provider,
+          model: route.model,
+          ...(route.effort === '' ? {} : { reasoningEffort: route.effort }),
+        }
+        try {
+          let result
+          if (typeof directory?.select === 'function') {
+            result = await directory.select(selection)
+          } else if (typeof selectSessionModel === 'function') {
+            result = await selectSessionModel({ sessionId, ...selection })
+          } else {
+            return null
+          }
+          if (result && result.ok === false) {
+            const msg = result.error?.message
+            return typeof msg === 'string' && msg !== '' ? msg : t('route.saveFailed')
+          }
+          return null
+        } catch (reason) {
+          const msg = typeof reason?.message === 'string' ? reason.message : ''
+          // Viewing an addressed subagent tab forbids per-session model switching by host design;
+          // keep the saved global default without surfacing a false error.
+          if (/subagent/i.test(msg)) return null
+          return msg !== '' ? msg : t('route.saveFailed')
+        }
+      }
+
       // ---- Supervision interval -------------------------------------------------------------
       // The host stores `superviseIntervalSeconds` as a number with a schema default, so a
       // missing value, a string, a fraction, or a number out of range all read as the default.
@@ -246,10 +278,10 @@ window.__ModuleLoader__.load({
         unlimitedKey: 'superviseUnlimited',
         min: 0,
         max: 20,
-        fallback: 3,
+        fallback: 8,
       }
 
-      /** The stored notice count when it is a valid integer in range, else the default of 3. */
+      /** The stored notice count when it is a valid integer in range, else the default of 8. */
       function patrolCountOf(value) {
         const raw = value?.[PATROL_COUNT.key]
         return typeof raw === 'number' &&
@@ -267,7 +299,7 @@ window.__ModuleLoader__.load({
 
       /**
        * Parse a typed notice count. Trimmed text only: digits, no sign, no decimal point.
-       * An empty field means "back to the default", which is written as 3.
+       * An empty field means "back to the default", which is written as 8.
        */
       function parsePatrolCount(text) {
         const trimmed = String(text ?? '').trim()
@@ -756,13 +788,30 @@ window.__ModuleLoader__.load({
         }
       }
 
-      /** Read host model-directory lifecycle and groups. */
+      /** Read host model-directory lifecycle, groups, and live session route. */
       function useModelDirectory(directory) {
         const snapshot = useExternalSnapshot(directory?.store)
         if (directory === undefined || snapshot === undefined) {
-          return { groups: undefined, loading: false, error: null }
+          return { current: null, routable: null, groups: undefined, loading: false, error: null }
         }
+        const cur = snapshot.current
+        const current =
+          cur !== null &&
+          cur !== undefined &&
+          typeof cur === 'object' &&
+          typeof cur.provider === 'string' &&
+          typeof cur.model === 'string' &&
+          cur.provider !== '' &&
+          cur.model !== ''
+            ? {
+                provider: cur.provider,
+                model: cur.model,
+                effort: typeof cur.reasoningEffort === 'string' ? cur.reasoningEffort : '',
+              }
+            : null
         return {
+          current,
+          routable: typeof snapshot.routable === 'boolean' ? snapshot.routable : null,
           groups: Array.isArray(snapshot.groups) ? snapshot.groups : [],
           loading: snapshot.status === 'idle' || snapshot.status === 'loading',
           error: typeof snapshot.error === 'string' && snapshot.error !== '' ? snapshot.error : null,
@@ -1480,7 +1529,7 @@ window.__ModuleLoader__.load({
         )
       }
       /** Button plus panel: pick the default model and effort for the main agent and for workers. */
-      function RoutePicker({ t, scopes, orch, loadCatalog, modelDirectories, sessionId }) {
+      function RoutePicker({ t, scopes, orch, loadCatalog, modelDirectories, sessionId, selectSessionModel }) {
         const [open, setOpen] = React.useState(false)
         const [room, setRoom] = React.useState(null)
         const anchor = React.useRef(null)
@@ -1498,6 +1547,12 @@ window.__ModuleLoader__.load({
         const usingDirectory = directory !== undefined
         const groups = usingDirectory ? directoryState.groups : fallback.groups
         const catalogProblem = usingDirectory ? directoryState.error : problem
+        const canSelectLive =
+          typeof sessionId === 'string' &&
+          sessionId !== '' &&
+          (typeof directory?.select === 'function' || typeof selectSessionModel === 'function')
+        const defaultMainRoute = routeOf(MAIN.fields, main.value)
+        const mainRoute = usingDirectory && directoryState.current !== null ? directoryState.current : defaultMainRoute
 
         React.useEffect(() => {
           if (usingDirectory || !open) return undefined
@@ -1533,7 +1588,21 @@ window.__ModuleLoader__.load({
         const write = async (which, route) => {
           setSaving(true)
           setProblem(null)
-          const failure = await saveRoute(which === 'main' ? scopes.main : scopes.worker, which === 'main' ? MAIN.fields : WORKER.fields, route, t)
+          let failure = null
+          if (which === 'main') {
+            if (main.writable === true) {
+              failure = await saveRoute(scopes.main, MAIN.fields, route, t)
+            }
+            if (failure === null) {
+              if (canSelectLive) {
+                failure = await applySessionModel({ directory, selectSessionModel, sessionId, route, t })
+              } else if (main.writable !== true) {
+                failure = t('route.readonly')
+              }
+            }
+          } else {
+            failure = await saveRoute(scopes.worker, WORKER.fields, route, t)
+          }
           setSaving(false)
           setProblem(failure)
         }
@@ -1629,9 +1698,9 @@ window.__ModuleLoader__.load({
                           h(RouteRow, {
                             key: 'main',
                             label: t('route.main'),
-                            route: routeOf(MAIN.fields, main.value),
+                            route: mainRoute,
                             groups,
-                            disabled: saving || !writable,
+                            disabled: saving || (main.writable !== true && !canSelectLive),
                             onChange: (route) => write('main', route),
                             t,
                           }),
@@ -1640,7 +1709,7 @@ window.__ModuleLoader__.load({
                             label: t('route.worker'),
                             route: routeOf(WORKER.fields, worker.value),
                             groups,
-                            disabled: saving || !writable,
+                            disabled: saving || worker.writable !== true,
                             onChange: (route) => write('worker', route),
                             t,
                           }),
@@ -1677,6 +1746,10 @@ window.__ModuleLoader__.load({
                 scopes,
                 orch: scopes.orch,
                 loadCatalog: () => ctx.remote.session.modelCatalog(),
+                selectSessionModel:
+                  typeof ctx.remote?.session?.selectModel === 'function'
+                    ? (request) => ctx.remote.session.selectModel(request)
+                    : undefined,
                 sessionId,
                 // Cordis property access can throw for undeclared services.
                 modelDirectories: typeof ctx.get === 'function' ? ctx.get('modelDirectories') : ctx.modelDirectories,
@@ -1727,6 +1800,8 @@ window.__ModuleLoader__.load({
         filterGroups,
         countModels,
         saveRoute,
+        applySessionModel,
+        useModelDirectory,
         intervalOf,
         parseInterval,
         SuperviseIntervalField,
